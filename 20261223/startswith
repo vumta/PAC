@@ -1,0 +1,24 @@
+Có, startswith sử dụng được trong ô Filter Query của cả SharePoint (Get files (properties only)) và Excel Online (List rows present in a table), nhưng bắt buộc viết đúng cú pháp OData (nếu gõ nhầm hàm Power Automate vào trong sẽ báo lỗi ngay).
+1. Cú pháp đúng cho SharePoint (Get files (properties only))
+Trong ô Filter Query, SharePoint chỉ nhận chuỗi OData thuần nên không hiểu hàm concat(...) nếu bạn gõ trực tiếp thành text. Bạn phải để Power Automate tính trước giá trị bên trong cặp dấu nháy đơn '...':
+ * Cách 1 (Ghép trực tiếp bằng Dynamic Content / Expression):
+   startswith(FileLeafRef, '@{outputs('CsvPrefix')}@{variables('varRunDate')}')
+
+   (Khi nhập trên giao diện Flow: gõ startswith(FileLeafRef, ' → chèn Dynamic Content/Expression CsvPrefix và varRunDate → gõ ') để đóng lại.)
+ * Cách 2 (Dùng Compose trung gian — Dễ đọc nhất):
+   * Tạo 1 Compose tên TargetPrefix: concat(outputs('CsvPrefix'), variables('varRunDate'))
+   * Trong ô Filter Query, gõ:
+     startswith(FileLeafRef, '@{outputs('TargetPrefix')}')
+
+ * Ví dụ kết quả thực tế gửi lên SharePoint: startswith(FileLeafRef, 'LTJ20261222') (tự động bắt cả LTJ20261222.csv, LTJ20261222_am.csv, LTJ20261222_pm.csv).
+2. 4 lỗi hay gặp khiến startswith bị báo lỗi
+ * Viết cách hoặc viết hoa: Bắt buộc viết liền, viết thường là startswith (không viết start with hay StartsWith).
+ * Ngược thứ tự tham số: startswith(TenCot, 'GiaTri') để tên cột trước, giá trị sau (ngược hoàn toàn với substringof('GiaTri', TenCot)).
+ * Thiếu dấu nháy đơn '...': Giá trị chuỗi so sánh bắt buộc nằm trong cặp dấu nháy đơn.
+ * Lỗi ngưỡng 5.000 file của SharePoint (List View Threshold): Nếu toàn bộ Document Library chứa hơn 5.000 file, Filter Query dùng startswith(FileLeafRef, ...) đôi khi vẫn bị SharePoint báo lỗi threshold.
+Mẹo thay thế an toàn 100% (Tránh mọi lỗi OData & Threshold)
+Vì ở bước lấy CSV/PDF bạn đã giới hạn đúng thư mục con theo tháng/ngày bằng Limit Entries to Folder (trong thư mục yyyy/yyyyMM hoặc yyyy/yyyyMM/MMdd thường chỉ có vài chục file), bạn hoàn toàn có thể:
+ * Để trống ô Filter Query trong Get files (properties only) (chỉ giữ Limit Entries to Folder và Order By: FileLeafRef asc).
+ * Thêm ngay 1 action Filter array ở dưới để lọc tên file bằng hàm chuẩn của Power Automate (chạy trên RAM, không bao giờ lỗi OData):
+   @startsWith(toLower(item()?['{FilenameWithExtension}']), toLower(concat(outputs('CsvPrefix'), variables('varRunDate'))))
+
