@@ -1,3 +1,38 @@
+Mã lỗi 0x80048d0b (InvalidPredictionInput / Form Recognizer: InvalidRequest – HTTP 400) báo rằng dữ liệu gửi sang AI Builder không phải là một file PDF hợp lệ. Trong tình huống bạn vừa đổi sang truyền $content, nguyên nhân phổ biến nhất là file bị mã hóa Base64 2 lần (Double Base64).
+1. Chẩn đoán chính xác trong 10 giây bằng Show raw inputs
+Mở Run History tại lần chạy bị lỗi → bấm vào action AI Builder → bấm Show raw inputs, tìm 2 trường base64Encoded và mimeType:
+ * Nếu base64Encoded bắt đầu bằng SlZCRV... → Chắc chắn bị mã hóa Base64 2 lần (do action Extract information from documents tự động Base64-encode chuỗi $content thêm một lần nữa). Một file PDF Base64 chuẩn bắt buộc phải bắt đầu bằng JVBERi (tương ứng header %PDF-).
+ * Nếu mimeType là application/octet-stream → SharePoint trả sai định dạng MIME, Form Recognizer từ chối đọc.
+ * Nếu base64Encoded rỗng hoặc bắt đầu bằng ký tự lạ (không phải JVBERi hay SlZCRV) → Action Get file content đang trỏ nhầm sang file không phải PDF (hoặc file 0 byte).
+2. Cách sửa dứt điểm cho Extract information from documents
+Thay vì truyền chuỗi $content trần, dùng 1 trong 2 cách sau (khuyên dùng Cách 1 vì giải quyết cùng lúc cả lỗi Double Base64 lẫn lỗi application/octet-stream):
+Cách 1 (Ổn định nhất): Bọc JSON ép cứng application/pdf
+ * Ngay trước action AI Builder, thêm 1 action Compose (đặt tên: PDF_File_Object) và dán nguyên khối sau vào ô Inputs:
+   {
+  "$content-type": "application/pdf",
+  "$content": "@{outputs('Get_file_content_PDF')?['body']?['$content']}"
+}
+
+   (Thay Get_file_content_PDF bằng đúng tên action SharePoint trên Flow của bạn.)
+ * Ở action Extract information from documents:
+   * Form type: Chọn PDF Documents (application/pdf).
+   * Form: Chọn Dynamic Content Outputs của PDF_File_Object (hoặc fx: outputs('PDF_File_Object')).
+Cách 2 (Ngắn gọn): Ép ngược về Binary bằng base64ToBinary
+Trong ô Form của action Extract information from documents, nhập ở tab fx (Expression):
+base64ToBinary(outputs('Get_file_content_PDF')?['body']?['$content'])
+
+(Nếu dùng Cách 2, nhớ vào Show all của action Get_file_content_PDF bật Infer Content Type = Yes.)
+3. Nếu Show raw inputs đã đúng JVBERi... và application/pdf mà vẫn lỗi 400
+Kiểm tra 4 nguyên nhân đến từ chính file PDF hoặc tham số của Model:
+ * File PDF bị khóa bảo mật / mã hóa (Password / Encrypted PDF): Nhiều file sao kê ngân hàng Nhật có khóa quyền in/copy (dù mở xem không cần mật khẩu) khiến Form Recognizer trả đúng lỗi InvalidRecord. Cách kiểm tra nhanh: tải file PDF đó về máy, vào AI Hub → AI Models → mở Model của bạn → bấm Quick test và upload trực tiếp file đó. Nếu Quick test cũng báo lỗi thì do bản thân file PDF bị mã hóa hoặc hỏng cấu trúc.
+ * Ô Pages đang nhập sai cú pháp hoặc vượt số trang thật: Khi test, để trống hoàn toàn ô Pages.
+ * Vượt giới hạn kỹ thuật của AI Builder: File PDF vượt quá 20 MB, hoặc kích thước trang lớn hơn 17 x 17 inch (10.000 x 10.000 px).
+ * Nhầm Form type: Kiểm tra lại xem ô Form type có đang bị chọn nhầm sang JPEG image / PNG image không.
+Bạn kiểm tra thử Show raw inputs của action AI Builder xem 10 ký tự đầu của base64Encoded và giá trị mimeType đang là gì để mình chốt chính xác lỗi cho bạn.
+
+
+
+
 Sự khác biệt cốt lõi nằm ở cấu trúc dữ liệu: ContentBytes (từ Outlook Attachment / Invoice) là chuỗi Base64 thuần, còn body('Get_file_content_PDF') (từ SharePoint) là một JSON Object đóng gói gồm cả kiểu tệp ($content-type) lẫn dữ liệu ($content).
 | Tiêu chí | ContentBytes (Outlook / Invoice) | body('Get_file_content_PDF') (SharePoint) |
 |---|---|---|
