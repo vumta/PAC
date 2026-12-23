@@ -1,0 +1,133 @@
+Giai đoạn 2 được đặt bên trong nhánh If yes của Cond_Has_Filtered_CSV (length(variables('varCsvFiltered')) > 0) và gom toàn bộ vào Scope cha Scope_02_PDF_Find_And_AI_Extract với 3 Scope con chạy tuần tự.
+1. Đầu Scope_02_PDF_Find_And_AI_Extract: Tạo tên gốc & đường dẫn thư mục PDF
+Thêm 2 action Compose ngay đầu Scope_02_PDF_Find_And_AI_Extract:
+ * Compose (đổi tên: PdfBaseName):
+   * Inputs (tab fx):
+     replace(replace(trim(coalesce(first(body('Filter_Map_By_Company'))?['PDF FILENAME'], '')), 'yyyyMMdd', variables('varRunDate')), '.pdf', '')
+
+   (Nếu bạn đã tạo Current_Map_Row ở Bước 1.3, có thể thay first(body('Filter_Map_By_Company')) bằng outputs('Current_Map_Row').)
+ * Compose (đổi tên: PdfFolderPath):
+   * Inputs (tab fx):
+     concat('/Shared Documents/PDF_Root/', variables('varYear'), '/', variables('varYearMonth'), '/', variables('varMonthDay'))
+
+   (Thay /Shared Documents/PDF_Root/ bằng đường dẫn thư mục gốc chứa PDF thực tế trên SharePoint của bạn.)
+2. Scope_2A_Try_Get_PDF: Lấy danh sách file PDF trong thư mục ngày
+Tạo Scope Scope_2A_Try_Get_PDF ngay bên dưới PdfFolderPath để bọc riêng thao tác truy vấn SharePoint (nếu thư mục ngày MMdd chưa tồn tại, lỗi sẽ bị cô lập tại đây mà không dừng Flow).
+Bên trong Scope_2A_Try_Get_PDF, thêm 1 action SharePoint – Get files (properties only) (đổi tên: Get_PDF_Files):
+ * Site Address: Chọn SharePoint Site chứa thư mục PDF.
+ * Library Name: Documents (hoặc Shared Documents).
+ * Limit Entries to Folder (fx): outputs('PdfFolderPath')
+ * Filter Query: Để trống (khuyên dùng — vì thư mục ngày chỉ có vài file, lọc ở Bước 2B bằng Filter array sẽ tránh được toàn bộ lỗi OData & List View Threshold).
+ * Top Count: 100
+ * Settings → Retry Policy: Chọn Fixed Interval, Count: 3, Interval: PT30S.
+3. Scope_2B_PDF_Classify_Queue: Phân loại Main / PM / AM & Xếp hàng ưu tiên
+Tạo Scope Scope_2B_PDF_Classify_Queue ngay dưới Scope_2A_Try_Get_PDF.
+> Bắt buộc cấu hình Configure run after cho Scope_2B_PDF_Classify_Queue: Bấm dấu ... trên Scope_2B_PDF_Classify_Queue → Configure run after → tick chọn cả is successful và has failed (giữ nguyên khi Scope_2A_Try_Get_PDF lỗi thiếu thư mục).
+> 
+3.1. Tạo 3 action Filter array (chạy nối tiếp, cùng cấp)
+Cả 3 action đều dùng chung ô From (tab fx) để chống lỗi null khi Scope_2A bị fail:
+coalesce(outputs('Get_PDF_Files')?['body/value'], json('[]'))
+
+| Tên action Filter array | Công thức dán vào Edit in advanced mode |
+|---|---|
+| Check_Main_PDF | @equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), '.pdf'))) |
+| Check_PM_PDF | @or(equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), 'pm.pdf'))), equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), '_pm.pdf')))) |
+| Check_AM_PDF | @or(equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), 'am.pdf'))), equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), '_am.pdf')))) |
+3.2. Rẽ nhánh xếp hàng varPdfFilesQueue (Bắt buộc PM trước AM)
+Ngay dưới Check_AM_PDF, thêm Condition (đổi tên: Cond_Has_Main_PDF):
+ * Điều kiện: length(body('Check_Main_PDF')) is greater than 0
+ * Nhánh If yes (Có file tổng — Không cần xét AM/PM):
+   * Thêm Append to array variable → Name: varPdfFilesQueue, Value:
+     {
+  "SourceTag": "MAIN",
+  "FileName": "@{first(body('Check_Main_PDF'))?['{FilenameWithExtension}']}",
+  "Identifier": "@{first(body('Check_Main_PDF'))?['{Identifier}']}"
+}
+
+ * Nhánh If no (Không có file tổng — Kiểm tra PM trước, AM sau):
+   Tạo 4 Condition nối tiếp nhau bên trong nhánh If no này:
+   * Cond_Has_PM_PDF: length(body('Check_PM_PDF')) is greater than 0
+     * If yes: Append to array variable → varPdfFilesQueue:
+       {
+  "SourceTag": "PM",
+  "FileName": "@{first(body('Check_PM_PDF'))?['{FilenameWithExtension}']}",
+  "Identifier": "@{first(body('Check_PM_PDF'))?['{Identifier}']}"
+}
+
+     * If no: Append to array variable → varMissingPDF, Value (fx):
+       concat(outputs('PdfBaseName'), '_pm.pdf')
+
+   * Cond_Has_AM_PDF: length(body('Check_AM_PDF')) is greater than 0
+     * If yes: Append to array variable → varPdfFilesQueue:
+       {
+  "SourceTag": "AM",
+  "FileName": "@{first(body('Check_AM_PDF'))?['{FilenameWithExtension}']}",
+  "Identifier": "@{first(body('Check_AM_PDF'))?['{Identifier}']}"
+}
+
+     * If no: Append to array variable → varMissingPDF, Value (fx):
+       concat(outputs('PdfBaseName'), '_am.pdf')
+
+   * Cond_Is_Multiple_PDF: length(variables('varPdfFilesQueue')) is equal to 2
+     * If yes: Set variable → varHaveMultiplePdf = true (fx: true).
+     * If no: Để trống.
+   * Cond_All_PDF_Missing: length(variables('varPdfFilesQueue')) is equal to 0
+     * If yes: Append to array variable → varMissingPDF, Value (fx):
+       concat(outputs('PdfBaseName'), '.pdf')
+
+     * If no: Để trống.
+4. Scope_2C_PDF_Run_AI_Builder: Gọi AI Model đọc PDF & Cache vào RAM
+Tạo Scope Scope_2C_PDF_Run_AI_Builder ngay dưới Scope_2B_PDF_Classify_Queue.
+Bên trong Scope_2C_PDF_Run_AI_Builder, thêm Apply to each (đổi tên: Apply_to_each_PDF_AI):
+ * Select an output (fx): variables('varPdfFilesQueue') (nếu mảng rỗng do thiếu PDF, vòng lặp sẽ tự động bỏ qua 0 lượt mà không báo lỗi).
+ * Bắt buộc cấu hình: Bấm ... → Settings → bật Concurrency Control → kéo Degree of Parallelism về 1 (đảm bảo dữ liệu file PM luôn được ghi vào varPdfExtractedData trước AM).
+Bên trong Apply_to_each_PDF_AI, thêm lần lượt 3 bước:
+Bước 4.1: Đọc nội dung file PDF lên RAM
+ * Action SharePoint – Get file content (đổi tên: Get_file_content_PDF):
+   * Site Address: Chọn SharePoint Site chứa PDF.
+   * File Identifier (fx):
+     items('Apply_to_each_PDF_AI')?['Identifier']
+
+   * Settings → Retry Policy: Fixed Interval, Count 3, Interval PT30S.
+Bước 4.2: Gọi AI Model Document Processing
+ * Action AI Builder – Extract information from documents (đổi tên: Run_AI_PDF_Model):
+   * AI model: Chọn tên Custom Document Processing Model bạn đã train và publish.
+   * Form type: PDF Documents (application/pdf).
+   * Form: Chọn Dynamic Content File Content của Get_file_content_PDF (hoặc fx: outputs('Get_file_content_PDF')?['body']).
+   * Pages: Để trống (nếu file PDF dưới 20 trang).
+   * Settings → Retry Policy: Fixed Interval, Count 3, Interval PT30S.
+Bước 4.3: Đẩy kết quả AI vào mảng Cache varPdfExtractedData
+Chọn 1 trong 2 cách dưới đây tùy theo cấu trúc bạn đã train AI Model (thay AccountTable, AccountText, BalanceAmount bằng đúng tên Table/Field trong Model của bạn):
+ * Cách A — AI Model trả về dạng Table (Nhiều dòng tài khoản trong 1 bảng):
+   * Thêm Apply to each (đổi tên: Loop_AI_Rows):
+     * Select an output (fx): Dùng coalesce để không bị lỗi null nếu AI không nhận diện được dòng nào trong file PDF đó:
+       coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/tables/AccountTable/entries'], json('[]'))
+
+     * Settings → Concurrency Control: Bật, kéo về 1.
+   * Bên trong Loop_AI_Rows, thêm Append to array variable → Name: varPdfExtractedData, Value:
+     {
+  "SourceTag": "@{items('Apply_to_each_PDF_AI')?['SourceTag']}",
+  "FileName": "@{items('Apply_to_each_PDF_AI')?['FileName']}",
+  "AccountText": "@{trim(coalesce(items('Loop_AI_Rows')?['AccountText']?['value'], ''))}",
+  "BalanceRaw": "@{trim(coalesce(items('Loop_AI_Rows')?['BalanceAmount']?['value'], '0'))}",
+  "Confidence": @{coalesce(items('Loop_AI_Rows')?['BalanceAmount']?['confidence'], 1)}
+}
+
+ * Cách B — AI Model trả về dạng Field đơn lẻ (Không có Table):
+   * Không cần tạo Loop_AI_Rows, thêm thẳng Append to array variable → Name: varPdfExtractedData, Value:
+     {
+  "SourceTag": "@{items('Apply_to_each_PDF_AI')?['SourceTag']}",
+  "FileName": "@{items('Apply_to_each_PDF_AI')?['FileName']}",
+  "AccountText": "@{trim(coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/labels/AccountText/value'], ''))}",
+  "BalanceRaw": "@{trim(coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/labels/BalanceAmount/value'], '0'))}",
+  "Confidence": @{coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/labels/BalanceAmount/confidence'], 1)}
+}
+
+Mẹo kiểm tra nhanh tên key thật của AI Model trước khi ghép vào Bước 4.3
+AI Builder đôi khi sinh key nội bộ hơi khác tên hiển thị (ví dụ bỏ dấu cách hoặc thêm hậu tố). Để không gõ sai đường dẫn JSON ở Bước 4.3:
+ * Chạy Test 1 lần đến hết action Run_AI_PDF_Model.
+ * Mở phần Outputs → Show raw outputs của Run_AI_PDF_Model, tìm nhánh predictionOutput → tables (hoặc labels) để copy chính xác tên key của Table và các cột (AccountText, BalanceAmount) rồi dán vào biểu thức trên.
+ * Trường hợp trong Model bạn train tách riêng 2 field AccountIndicator (chứa 当座/普通) và AccountNumber (chứa số tài khoản), chỉ cần ghép chúng lại ở dòng "AccountText" như sau:
+   @{trim(concat(coalesce(items('Loop_AI_Rows')?['AccountIndicator']?['value'], ''), ' ', coalesce(items('Loop_AI_Rows')?['AccountNumber']?['value'], '')))}
+
+   Khi đó Bước 3.4 phía sau vẫn khớp 100% mà không cần sửa gì thêm.
