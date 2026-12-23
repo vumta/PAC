@@ -1,3 +1,26 @@
+Sự khác biệt cốt lõi nằm ở cấu trúc dữ liệu: ContentBytes (từ Outlook Attachment / Invoice) là chuỗi Base64 thuần, còn body('Get_file_content_PDF') (từ SharePoint) là một JSON Object đóng gói gồm cả kiểu tệp ($content-type) lẫn dữ liệu ($content).
+| Tiêu chí | ContentBytes (Outlook / Invoice) | body('Get_file_content_PDF') (SharePoint) |
+|---|---|---|
+| Kiểu dữ liệu | String (chuỗi Base64 thuần — format: byte) | Object (đối tượng Binary của Logic Apps) |
+| Giá trị thực tế khi chạy | "JVBERi0xLjQKJeLjz9MK..." | {"$content-type": "application/octet-stream", "$content": "JVBERi0xLjQK..."} |
+| Header định dạng MIME | Không đính kèm sẵn | Bị dính sẵn $content-type do SharePoint tự gán |
+Tại sao ContentBytes chạy được với AI Builder còn body(...) bị lỗi?
+ * Không bị xung đột $content-type (application/octet-stream):
+   * Khi bạn truyền ContentBytes (chỉ có dữ liệu Base64 thuần, không có nhãn MIME đi kèm), Power Automate tự lấy đúng định dạng Form type (application/pdf) mà bạn đã chọn trên giao diện action AI Builder để gửi đi.
+   * Ngược lại, SharePoint Get file content rất hay trả về "$content-type": "application/octet-stream" (đặc biệt khi truyền đường dẫn/ID động từ biến hoặc khi Infer Content Type = No). AI Builder đọc thấy octet-stream bên trong body(...) và lập tức từ chối file dù bạn đã chọn PDF Documents ở ô Form type.
+ * Đúng định dạng payload mà API AI Builder kỳ vọng:
+   * Bên dưới connector AI Builder (cả Predict lẫn một số schema của Extract information from documents), phần thân request gửi lên server AI nhận chuỗi Base64 ($content). ContentBytes khớp 100% chuỗi này, trong khi body('Get_file_content_PDF') lại đẩy nguyên cả JSON Object { "$content-type": ..., "$content": ... } vào nên bị lỗi parse hoặc sai kiểu dữ liệu.
+Cách lấy dữ liệu từ SharePoint giống hệt ContentBytes
+Chỉ cần trích đúng thuộc tính $content bên trong body('Get_file_content_PDF') (nhập ở tab fx Expression):
+body('Get_file_content_PDF')?['$content']
+
+ * Giá trị trả ra của biểu thức này là chuỗi Base64 thuần giống 100% ContentBytes — bạn truyền thẳng vào ô Form (hoặc Document) của AI Builder là chạy ổn định như đọc từ Outlook/Invoice.
+ * Trường hợp riêng action của bạn báo lỗi yêu cầu kiểu binary thay vì string, chỉ cần bọc thêm base64ToBinary(...) bên ngoài:
+base64ToBinary(body('Get_file_content_PDF')?['$content'])
+
+
+
+
 Lỗi này thường xảy ra do sai định dạng dữ liệu đầu vào (nhầm giữa Binary object và chuỗi Base64), sai kiểu MIME (application/octet-stream) trả về từ SharePoint, hoặc dùng nhầm action AI Builder (Predict thay vì Extract information from documents).
 Bạn kiểm tra và sửa lần lượt theo 3 cách dưới đây:
 1. Sửa cách truyền dữ liệu tùy theo Action AI Builder bạn đang dùng
