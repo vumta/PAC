@@ -1,0 +1,22 @@
+Nguyên nhân trực tiếp là bạn đã gõ '' dưới dạng text thường vào ô Value của action Set variable (hoặc Initialize variable) cho biến varMergedCsv ở Bước 1.2 thay vì nhập trong tab fx (Expression).
+Khi gõ '' thành text thường:
+ * Power Automate lưu varMergedCsv thành chuỗi gồm 2 ký tự dấu nháy đơn "''" chứ không phải chuỗi rỗng "".
+ * Sang bước nối file CSV, hàm empty(variables('varMergedCsv')) trả về false (vì đang có 2 ký tự), nên nó chèn dấu xuống dòng \n rồi mới nối nội dung file CSV vào sau "''".
+ * Khi split() theo dấu xuống dòng, dòng đầu tiên trở thành "''" — không phải chuỗi rỗng nên bộ lọc @not(equals(trim(item()), '')) của Clean_CSV_Lines vẫn giữ lại.
+Cách sửa dứt điểm (2 bước)
+1. Sửa lại nơi khởi tạo & reset biến varMergedCsv (Sửa tận gốc)
+ * Tại Initialize variable (varMergedCsv) ở đầu Flow: Để trống hoàn toàn ô Value (xóa sạch '' nếu có).
+ * Tại Set variable (varMergedCsv) ở Bước 1.2 (vì Set variable bắt buộc phải điền giá trị nên không để trống được):
+   * Xóa dòng text '' hiện tại trong ô Value.
+   * Bấm vào biểu tượng fx (Expression).
+   * Gõ string('') (hoặc '') rồi bấm Add để nó hiển thị thành thẻ hàm màu hồng/xanh, tuyệt đối không để chữ đen thuần.
+2. Cập nhật Clean_CSV_Lines (Phòng cả lỗi xuống dòng \r hoặc chuỗi '' / "" trong file gốc)
+Mở action Filter array (Clean_CSV_Lines), bấm Edit in advanced mode và dán biểu thức sau:
+@and(not(equals(trim(replace(item(), decodeUriComponent('%0D'), '')), '')), not(equals(trim(item()), decodeUriComponent('%27%27'))), not(equals(trim(item()), '""')))
+
+(Biểu thức này lọc sạch đồng thời: dòng trống thực sự, dòng chỉ chứa ký tự \r, dòng "''" và dòng "".)
+Kiểm tra nhanh sau khi sửa
+Chạy lại Test và mở Outputs của Set variable (varMergedCsv) ở Bước 1.2:
+ * Đúng: "value": ""
+ * Sai (vẫn là text thường): "value": "''"
+Ngoài ra, hãy kiểm tra tương tự với các biến String khác trong Bước 1.2 nếu bạn cũng đang reset bằng '' (tất cả đều phải nhập qua tab fx).
