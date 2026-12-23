@@ -1,0 +1,110 @@
+> Lưu ý kỹ thuật trên Power Automate Cloud: Toàn bộ action Initialize variable bắt buộc phải nằm ở cấp ngoài cùng (Root) — hệ thống không cho đặt trong Scope. Tất cả các bước xử lý còn lại đều gom gọn vào hệ thống Scope phân tầng dưới đây.
+> 
+1. Sơ đồ cây phân cấp Scope toàn Flow
+[Trigger] Recurrence (Mon–Fri 23:30)
+├── [Root] Khối Initialize variables (Bảng 3.4 — bắt buộc ở cấp Root)
+├── Scope_00_Init_And_Load_Resources
+│    └── Base_Date_ISO, Calc_RunDate, Set các biến ngày, Get_Template_Content,
+│        Run_ExportTemplateHeader (nếu dùng Cách 2), List_Map_Rows (tblMap)
+│
+├── Scope_Try_Main
+│    ├── Apply_to_each_Company (Concurrency = 1)
+│    │    ├── Scope_1A_Company_Reset_And_Map
+│    │    │    └── Reset biến cấp Công ty, Compose stCompany, Filter_Map_By_Company
+│    │    │
+│    │    └── Cond_Check_Map_Found (length > 0)
+│    │         └── [If yes]
+│    │              ├── Scope_1B_CSV_Build_Config
+│    │              │    └── Current_Map_Row, stFilterInName, stFilterOutName,
+│    │              │        stFilterOutBankID, CsvPrefix, CsvFolderPath
+│    │              │
+│    │              ├── Scope_1C_Try_Get_CSV          <-- Bọc riêng chống lỗi thiếu folder
+│    │              │    └── Get_CSV_Files (Order By: FileLeafRef asc)
+│    │              │
+│    │              └── Cond_Has_CSV_Files            <-- Run after Scope_1C: Succeeded + Failed
+│    │                   ├── [If no]  -> Append varMissingCSV
+│    │                   └── [If yes]
+│    │                        ├── Scope_1D_CSV_Merge_And_Parse
+│    │                        │    └── Set varHasSplitCsvFiles, Apply_to_each_CSV_File,
+│    │                        │        Split_Merged_CSV, Clean_CSV_Lines, Map_CSV_To_JSON,
+│    │                        │        Set varCsvFiltered
+│    │                        │
+│    │                        ├── Scope_1E_CSV_Filter_Rules (Bước 1.7)
+│    │                        │    └── Cond_Has_FilterIn -> Cond_Has_FilterOut_Name
+│    │                        │        -> Cond_Has_FilterOut_ID
+│    │                        │
+│    │                        └── Cond_Has_Filtered_CSV (length(varCsvFiltered) > 0)
+│    │                             └── [If yes]
+│    │                                  ├── Scope_02_PDF_Find_And_AI_Extract
+│    │                                  │    ├── PdfBaseName, PdfFolderPath
+│    │                                  │    ├── Scope_2A_Try_Get_PDF (bọc Get_PDF_Files)
+│    │                                  │    ├── Scope_2B_PDF_Classify_Queue (3 Filter Main/PM/AM,
+│    │                                  │    │    xếp hàng PM trước AM, ghi varMissingPDF)
+│    │                                  │    └── Scope_2C_PDF_Run_AI_Builder (Apply_to_each_PDF_AI
+│    │                                  │         -> Get content -> AI Model -> varPdfExtractedData)
+│    │                                  │
+│    │                                  ├── Scope_03_BS_Prepare_BankIDs
+│    │                                  │    └── Get_All_BS_Files, Extract_BankIDs, Unique_BankIDs
+│    │                                  │
+│    │                                  └── Apply_to_each_BankID (Concurrency = 1)
+│    │                                       ├── Scope_3A_BankID_Lookup_PDF_Cache
+│    │                                       │    └── CSV_By_BankID, stBankAccountNumber, stAccLast7,
+│    │                                       │        Match_PDF_PM_Or_Main, Match_PDF_AM,
+│    │                                       │        Selected_PDF_Matches, tính varBalancePDF
+│    │                                       │
+│    │                                       ├── Scope_3B_BS_Copy_To_Working
+│    │                                       │    └── Find_BS_File, Cond_BS_Exists (Copy BS hoặc
+│    │                                       │        Create từ Template vào /00_Working_Output), Delay 5s
+│    │                                       │
+│    │                                       ├── Scope_04_BS_Run_OfficeScript
+│    │                                       │    └── Format_Rows_2D, Run_BS_OfficeScript
+│    │                                       │        (ProcessBankStatement_Full)
+│    │                                       │
+│    │                                       └── Scope_05A_BS_Publish_And_Reconcile
+│    │                                            └── Publish_BS_To_Source (Replace),
+│    │                                                Delete file tạm, Append varReconcileResults
+│    │
+│    └── Scope_05B_Build_And_Send_Summary_Email (Ngoài Apply_to_each_Company)
+│         └── Build_HTML_Rows, Html_Table_Body, All_Missing_Files,
+│             Build_Missing_Li, Html_Missing_Files, Send an email (V2)
+│
+├── Scope_Catch_System_Exception          <-- Run after Scope_Try_Main: Failed + Timed out
+│    └── Lấy lỗi từ result('Scope_Try_Main'), tạo Flow Run URL,
+│        gửi Email System Exception, Terminate (Failed)
+│
+└── Scope_Finally_End                     <-- Run after Scope_Catch: Succeeded + Skipped + Failed
+     └── (Tùy chọn) Ghi log kết thúc / dọn dẹp dự phòng
+
+2. Bảng chi tiết tên Scope, nội dung & cấu hình Configure run after
+Quy ước đặt tên dùng tiếng Anh không dấu và gạch dưới (_) để dễ gọi trong hàm result('Ten_Scope') khi bắt lỗi.
+| Tên Scope | Giai đoạn / Bước tương ứng | Các action gom bên trong | Cấu hình đặc biệt (Run after / Lưu ý) |
+|---|---|---|---|
+| Scope_00_Init_And_Load_Resources | Bước 0.2, 0.4, 0.5 | Tính Base_Date_ISO, Calc_RunDate, gán biến ngày, Get_Template_Content, List_Map_Rows (tblMap). | Đặt ngay sau khối Initialize variable ở cấp Root. |
+| Scope_Try_Main | Toàn bộ Giai đoạn 1 → 5 | Chứa Apply_to_each_Company và Scope_05B_Build_And_Send_Summary_Email. | Khung bọc Try chính của toàn Flow. |
+| Scope_1A_Company_Reset_And_Map | Bước 1.2 & 1.3 (đầu) | Reset 7 biến cấp công ty, Compose (stCompany), Filter_Map_By_Company. | Nằm đầu Apply_to_each_Company. |
+| Scope_1B_CSV_Build_Config | Bước 1.3 (sau) | Current_Map_Row, stFilterInName, stFilterOutName, stFilterOutBankID, CsvPrefix, CsvFolderPath. | Nằm trong nhánh If yes của Cond_Check_Map_Found. |
+| Scope_1C_Try_Get_CSV | Bước 1.4 | Get_CSV_Files (Limit Entries to Folder, Order By: FileLeafRef asc). | Bọc riêng để nếu thư mục yyyy/yyyyMM chưa tồn tại thì không làm crash toàn Flow. |
+| Scope_1D_CSV_Merge_And_Parse | Bước 1.5 (yes) & 1.6 | varHasSplitCsvFiles, Apply_to_each_CSV_File, Split_Merged_CSV, Clean_CSV_Lines, Map_CSV_To_JSON, Set varCsvFiltered. | Đặt trong If yes của Cond_Has_CSV_Files. |
+| Scope_1E_CSV_Filter_Rules | Bước 1.7 | 3 khối nối tiếp: Cond_Has_FilterIn, Cond_Has_FilterOut_Name, Cond_Has_FilterOut_ID. | Nằm ngay dưới Scope_1D. |
+| Scope_02_PDF_Find_And_AI_Extract | Giai đoạn 2 (2.1 → 2.3) | Chứa 3 Scope con: Scope_2A_Try_Get_PDF, Scope_2B_PDF_Classify_Queue, Scope_2C_PDF_Run_AI_Builder. | Đặt trong If yes của Cond_Has_Filtered_CSV. Scope_2B cấu hình Run after Scope_2A: Succeeded + Failed. |
+| Scope_03_BS_Prepare_BankIDs | Bước 3.1 | Get_All_BS_Files, Extract_BankIDs, Unique_BankIDs. | Chạy 1 lần cho mỗi công ty trước khi vào vòng lặp Bank ID. |
+| Scope_3A_BankID_Lookup_PDF_Cache | Bước 3.3 & 3.4 | CSV_By_BankID, stBankAccountNumber, stAccLast7, Match_PDF_PM_Or_Main, Match_PDF_AM, Selected_PDF_Matches, tính varBalancePDF. | Chạy hoàn toàn trên RAM, không tốn thêm Credit AI Builder. |
+| Scope_3B_BS_Copy_To_Working | Bước 3.5 | Find_BS_File, Cond_BS_Exists (Copy file hoặc Create file vào /00_Working_Output), Delay 5 seconds. | Bắt buộc có Delay 5s ở cuối Scope để tránh lỗi 423 File Locked. |
+| Scope_04_BS_Run_OfficeScript | Bước 4.1 & 4.2 | Format_Rows_2D, Run_BS_OfficeScript (ProcessBankStatement_Full). | Retry Policy trên Run script: Fixed Interval, Count 3, Interval PT30S. |
+| Scope_05A_BS_Publish_And_Reconcile | Bước 5.1 & 5.2 | Publish_BS_To_Source (Copy Replace về thư mục gốc), Delete file trong /00_Working_Output, Append varReconcileResults. | Đặt trong Apply_to_each_BankID ngay dưới Scope_04. |
+| Scope_05B_Build_And_Send_Summary_Email | Bước 5.3 & 5.4 | Build_HTML_Rows, Html_Table_Body, All_Missing_Files, Build_Missing_Li, Html_Missing_Files, Send an email (V2). | Đặt ngoài Apply_to_each_Company, bên trong Scope_Try_Main. |
+| Scope_Catch_System_Exception | Bước 0.6 (Catch) | Filter array trên result('Scope_Try_Main') lấy chi tiết lỗi, dựng link Flow Run History, gửi Email Exception, Terminate (Failed). | Run after Scope_Try_Main: chỉ tick Has failed và Has timed out. |
+| Scope_Finally_End | Bước 0.6 (Finally) | Ghi log tổng kết hoặc dọn file sót (nếu cần). | Run after Scope_Catch_System_Exception: tick cả 4 trạng thái (Succeeded, Failed, Skipped, Timed out). |
+3. Hai lưu ý quan trọng khi cấu hình Configure run after cho Scope chống thiếu thư mục
+ * Tại Cond_Has_CSV_Files (chạy ngay sau Scope_1C_Try_Get_CSV):
+   * Bấm ... → Configure run after → tick cả is successful và has failed.
+   * Dùng coalesce trong điều kiện kiểm tra để không bị lỗi null nếu Get_CSV_Files bị fail do thiếu thư mục tháng:
+     length(coalesce(outputs('Get_CSV_Files')?['body/value'], json('[]')))
+
+ * Tại Scope_2B_PDF_Classify_Queue (chạy ngay sau Scope_2A_Try_Get_PDF):
+   * Bấm ... → Configure run after → tick cả is successful và has failed.
+   * Ở ô From của cả 3 action Filter array (Check_Main_PDF, Check_PM_PDF, Check_AM_PDF), nhập:
+     coalesce(outputs('Get_PDF_Files')?['body/value'], json('[]'))
+
+   Nhờ cách này, nếu thư mục ngày MMdd chưa được tạo trên SharePoint, 3 bộ lọc sẽ trả về mảng rỗng [], tự động ghi tên file vào varMissingPDF và đi tiếp mà không làm dừng Flow.
+Bạn có muốn mình thêm luôn 1 Scope bọc Try/Catch riêng ở cấp từng Bank ID (để lỡ 1 tài khoản bị lỗi Excel/khóa file thì ghi vào varMissingBS và vẫn chạy tiếp các tài khoản còn lại thay vì dừng cả Flow) không?
