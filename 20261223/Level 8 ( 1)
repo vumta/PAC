@@ -1,0 +1,70 @@
+Trong file Detail_Design_PA_Cloud_v1.1_2.docx, lỗi liên quan đến con số 8 tại action Append to array variable phát sinh từ 2 nguyên nhân cùng nằm tại Giai đoạn 2 (Bước 2.2 & 2.3):
+ * Vượt quá 8 cấp lồng nhau (Action nesting depth limit = 8): Trong bản v1.1, luồng đi qua Scope_Try (1) → Apply_to_each_Company (2) → Check_Map_Found (3) → Condition CSV (4) → Condition Filtered CSV (5) → Condition Check_Main_PDF (6) → Condition Check_PM_PDF / Apply_to_each_PDF_AI (7) → Loop_AI_Rows (8) → Append to array variable (cấp 9 > 8).
+ * Dùng quá nhiều Append to array variable (9–10 action trong cùng 1 Flow): Riêng Bước 2.2 và 2.3 đã chiếm 7 action Append to array variable (varPdfFilesQueue 3 lần, varMissingPDF 3 lần, varPdfExtractedData 1 lần).
+Bạn không cần làm lại toàn bộ Flow — chỉ cần sửa trực tiếp 2 chỗ dưới đây ngay trên Flow v1.1 hiện tại là giải quyết dứt điểm cả 2 lỗi (kéo tổng số Append to array variable toàn Flow từ 9–10 xuống còn 2 và giảm ngay 3–4 cấp lồng nhau).
+Cách sửa 1: Xóa toàn bộ 6 Append to array variable & các Condition lồng nhau ở Bước 2.2
+Thay vì dùng 3–4 Condition lồng nhau để Append từng mục vào varPdfFilesQueue và varMissingPDF, bạn xóa sạch nhánh Condition ở Bước 2.2 và đặt thẳng hàng 4 action ngay dưới Check_AM_PDF:
+ * Thêm Compose (đặt tên: Build_PDF_Queue) — Tự dựng mảng hàng đợi PDF ưu tiên MAIN → PM → AM (không cần Append hay Condition):
+   if(
+  greater(length(body('Check_Main_PDF')), 0),
+  createArray(
+    addProperty(addProperty(addProperty(json('{}'), 'SourceTag', 'MAIN'), 'FileName', first(body('Check_Main_PDF'))?['{FilenameWithExtension}']), 'Identifier', first(body('Check_Main_PDF'))?['{Identifier}'])
+  ),
+  union(
+    if(greater(length(body('Check_PM_PDF')), 0), createArray(addProperty(addProperty(addProperty(json('{}'), 'SourceTag', 'PM'), 'FileName', first(body('Check_PM_PDF'))?['{FilenameWithExtension}']), 'Identifier', first(body('Check_PM_PDF'))?['{Identifier}'])), json('[]')),
+    if(greater(length(body('Check_AM_PDF')), 0), createArray(addProperty(addProperty(addProperty(json('{}'), 'SourceTag', 'AM'), 'FileName', first(body('Check_AM_PDF'))?['{FilenameWithExtension}']), 'Identifier', first(body('Check_AM_PDF'))?['{Identifier}'])), json('[]'))
+  )
+)
+
+ * Thêm Compose (đặt tên: Merge_Missing_PDF) — Tự gom tên file PDF thiếu vào varMissingPDF bằng union() (tránh lỗi self-reference):
+   union(
+  variables('varMissingPDF'),
+  if(
+    greater(length(body('Check_Main_PDF')), 0),
+    json('[]'),
+    if(
+      and(equals(length(body('Check_PM_PDF')), 0), equals(length(body('Check_AM_PDF')), 0)),
+      createArray(concat(outputs('PdfBaseName'), '.pdf')),
+      union(
+        if(equals(length(body('Check_PM_PDF')), 0), createArray(concat(outputs('PdfBaseName'), '_pm.pdf')), json('[]')),
+        if(equals(length(body('Check_AM_PDF')), 0), createArray(concat(outputs('PdfBaseName'), '_am.pdf')), json('[]'))
+      )
+    )
+  )
+)
+
+ * Thêm Set variable (varMissingPDF):
+   * Value (fx): outputs('Merge_Missing_PDF')
+ * Thêm Set variable (varHaveMultiplePdf):
+   * Value (fx): equals(length(outputs('Build_PDF_Queue')), 2)
+(Ở Bước 2.3 ngay bên dưới, cho vòng lặp Apply_to_each_PDF_AI duyệt trực tiếp qua outputs('Build_PDF_Queue'), bỏ luôn biến varPdfFilesQueue.)
+Cách sửa 2: Xóa Loop_AI_Rows + Append to array variable ở Bước 2.3
+Trong Apply_to_each_PDF_AI, thay vì mở vòng lặp con Loop_AI_Rows để Append từng dòng vào varPdfExtractedData (vừa tăng cấp lồng nhau lên mức 9, vừa chạy chậm), bạn thay bằng Select + Compose (union) + Set variable:
+ * Thêm Compose (AI_Entries):
+   coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/tables/AccountTable/entries'], json('[]'))
+
+   (Đổi AccountTable thành đúng tên bảng trong AI Model của bạn.)
+ * Thêm Select (Map_AI_Rows):
+   * From (fx): range(0, length(outputs('AI_Entries')))
+   * Map (bấm nút chuyển chế độ Text T ở góc phải):
+     {
+  "RowIdx": @{item()},
+  "SourceTag": "@{items('Apply_to_each_PDF_AI')?['SourceTag']}",
+  "FileName": "@{items('Apply_to_each_PDF_AI')?['FileName']}",
+  "AccountText": "@{trim(coalesce(outputs('AI_Entries')[item()]?['AccountText']?['value'], ''))}",
+  "BalanceRaw": "@{trim(coalesce(outputs('AI_Entries')[item()]?['BalanceAmount']?['value'], '0'))}",
+  "Confidence": @{coalesce(outputs('AI_Entries')[item()]?['BalanceAmount']?['confidence'], 1)}
+}
+
+   (Gắn "RowIdx" giúp hàm union() bên dưới không bao giờ xóa nhầm 2 dòng có cùng số tiền.)
+ * Thêm Compose (Merge_PDF_Extracted):
+   union(variables('varPdfExtractedData'), body('Map_AI_Rows'))
+
+ * Thêm Set variable (varPdfExtractedData):
+   * Value (fx): outputs('Merge_PDF_Extracted')
+(Nếu AI Model của bạn trả về Field đơn lẻ — Cách B, bỏ bước 1 & 2, chỉ dùng 1 Compose union(variables('varPdfExtractedData'), createArray(...)) rồi Set variable varPdfExtractedData.)
+Cách sửa 3 (Nếu Bước 5.2 vẫn báo lỗi quá 8 cấp lồng nhau)
+Sau 2 bước trên, toàn bộ Flow chỉ còn 2 action Append to array variable (ở Bước 1.5 varMissingCSV và Bước 5.2 varReconcileResults). Nếu Power Automate vẫn báo lỗi quá 8 cấp lồng nhau tại Bước 5.2 (Apply_to_each_BankID → Append varReconcileResults), bạn giảm nhanh độ sâu lồng nhau bằng 2 mẹo sau:
+ * Gỡ bớt Scope lồng bên trong vòng lặp: Mỗi Scope bị tính là 1 cấp lồng nhau. Chỉ giữ Scope_Try ở ngoài cùng và bỏ các Scope chỉ mang tính gom nhóm bên trong Apply_to_each_Company / Apply_to_each_BankID.
+ * Bỏ Condition kiểm tra length(variables('varCsvFiltered')) > 0 trước Giai đoạn 2: Vì Apply_to_each_PDF_AI và Apply_to_each_BankID sẽ tự bỏ qua 0 lượt nếu mảng đầu vào rỗng — bạn chỉ cần bọc outputs('Build_PDF_Queue') trong if(greater(length(variables('varCsvFiltered')), 0), ..., json('[]')) là giảm được ngay 1 cấp lồng nhau mà vẫn không tốn Credit AI Builder.
+ * Trường hợp Flow vẫn tiếp tục mở rộng thêm nhánh sau này: Chuyển sang mô hình 1 Parent Flow + 2 Child Flows như tài liệu Detail_Design_PA_Cloud_v2.0.docx ở trên để tách hoàn toàn bộ đếm action và giới hạn độ sâu giữa các Flow.
