@@ -1,3 +1,6 @@
+if(equals(toLower(string(coalesce(outputs('Current_Map_Row')?['HAS EXTRA SUBDIR'], 'false'))), 'true'), concat(trim(coalesce(outputs('Current_Map_Row')?['SP_CSV_FOLDER'], '')), '/', trim(coalesce(outputs('Current_Map_Row')?['SUBDIR NAME'], '')), '/', outputs('stCompany'), '/', variables('varYear'), '/', variables('varYearMonth')), concat(trim(coalesce(outputs('Current_Map_Row')?['SP_CSV_FOLDER'], '')), '/', outputs('stCompany'), '/', variables('varYear'), '/', variables('varYearMonth')))
+
+
 Có, startswith sử dụng được trong ô Filter Query của cả SharePoint (Get files (properties only)) và Excel Online (List rows present in a table), nhưng bắt buộc viết đúng cú pháp OData (nếu gõ nhầm hàm Power Automate vào trong sẽ báo lỗi ngay).
 1. Cú pháp đúng cho SharePoint (Get files (properties only))
 Trong ô Filter Query, SharePoint chỉ nhận chuỗi OData thuần nên không hiểu hàm concat(...) nếu bạn gõ trực tiếp thành text. Bạn phải để Power Automate tính trước giá trị bên trong cặp dấu nháy đơn '...':
