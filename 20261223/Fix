@@ -1,0 +1,24 @@
+Lỗi này thường xảy ra do sai định dạng dữ liệu đầu vào (nhầm giữa Binary object và chuỗi Base64), sai kiểu MIME (application/octet-stream) trả về từ SharePoint, hoặc dùng nhầm action AI Builder (Predict thay vì Extract information from documents).
+Bạn kiểm tra và sửa lần lượt theo 3 cách dưới đây:
+1. Sửa cách truyền dữ liệu tùy theo Action AI Builder bạn đang dùng
+ * Trường hợp A — Đang dùng action Extract information from documents (khuyên dùng):
+   * Xóa giá trị cũ ở ô Form, bấm biểu tượng tia sét (Dynamic content) và chọn trực tiếp File Content của action Get file content (tương đương body('Get_file_content_PDF')), không gõ tay ra text thường.
+   * Nếu chọn File Content vẫn báo lỗi định dạng/MIME, chuyển sang nhập ở tab fx (Expression):
+     base64ToBinary(outputs('Get_file_content_PDF')?['body']?['$content'])
+
+   * Nếu SharePoint trả về $content-type là application/octet-stream khiến AI Builder từ chối file, thêm 1 action Compose (PDF_Binary_Fixed) ngay trước AI Builder để ép cứng chuẩn application/pdf, sau đó truyền outputs('PDF_Binary_Fixed') vào ô Form:
+     {
+  "$content-type": "application/pdf",
+  "$content": "@{outputs('Get_file_content_PDF')?['body']?['$content']}"
+}
+
+ * Trường hợp B — Đang dùng action Predict của AI Builder:
+   Action Predict không nhận cả body mà chỉ nhận chuỗi Base64 thuần. Bạn phải đổi giá trị truyền vào ô Document (qua tab fx) thành:
+   outputs('Get_file_content_PDF')?['body']?['$content']
+
+(Lưu ý: Nếu action SharePoint trên Flow của bạn chưa đổi tên thành Get_file_content_PDF, hãy thay đúng tên action thực tế vào biểu thức, mọi dấu cách đổi thành _.)
+2. Kiểm tra 3 cấu hình bắt buộc đi kèm
+ * Trên action SharePoint – Get file content: Bấm Show all → kiểm tra mục Infer Content Type phải đang bật là Yes (nếu để No, SharePoint trả về application/octet-stream làm AI Builder báo lỗi không đọc được PDF).
+ * Trên action AI Builder – Extract information from documents: Ô Form type bắt buộc chọn từ danh sách thả xuống là PDF Documents (application/pdf) — không chọn JPEG/PNG và không tự gõ chữ.
+ * Kiểm tra bản thân file PDF đầu vào: Mở Outputs của Get file content xem $content có bị rỗng không (0 byte), đồng thời đảm bảo file PDF không bị đặt mật khẩu bảo vệ, dung lượng dưới 20 MB, và nếu nhiều hơn 20 trang thì điền thử ô Pages là 1-5 để test trước (tránh lỗi timeout/quá giới hạn trang).
+Nếu sau khi đổi biểu thức trên mà Flow vẫn báo lỗi, bạn gửi mình nguyên văn thông báo lỗi (mã lỗi + message) trong mục Run History của action AI Builder để mình bắt đúng nguyên nhân nhé.
