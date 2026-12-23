@@ -1,0 +1,108 @@
+Để sửa trực tiếp trên Flow bạn đang làm theo bản Detail_Design_PA_Cloud_v1.1_2.docx (không phải tách Child Flow), bạn thực hiện lần lượt 4 phần dưới đây. Làm xong, toàn Flow sẽ chỉ còn 2 action Append to array variable và độ sâu lồng nhau tối đa giảm xuống 7/8 cấp (Save Flow thành công ngay).
+Phần 1: Gỡ bỏ các khối bọc làm tăng độ sâu lồng nhau
+Trước khi sửa Giai đoạn 2, kiểm tra và dọn nhanh 3 chỗ sau trên Flow hiện tại:
+ * Ở cấp Root (Đầu Flow): Xóa action Initialize variable của varPdfFilesQueue (không cần biến này nữa vì Bước 2.2 sẽ xuất thẳng mảng từ Compose).
+ * Xóa các Scope gom nhóm bên trong vòng lặp: Mỗi Scope bị Power Automate tính là 1 cấp lồng nhau. Chỉ giữ Scope_Try ở ngoài cùng và các Scope bắt lỗi Get files (Scope_Try_Get_CSV, Scope_Try_Get_PDF); nếu bạn có bọc thêm Scope_1A, Scope_1D, Scope_02, Scope_3A... bên trong Apply_to_each_Company hoặc Apply_to_each_BankID, hãy kéo action ra ngoài và xóa các Scope trang trí đó.
+ * Bỏ Condition kiểm tra length(variables('varCsvFiltered')) > 0 trước Giai đoạn 2: Kéo toàn bộ Giai đoạn 2 và Giai đoạn 3 ra cùng cấp với Bước 1.7 (nằm thẳng trong nhánh If yes của Bước 1.5), sau đó xóa Condition này đi (giảm ngay 1 cấp lồng nhau; logic ở Phần 2 bên dưới sẽ tự động bỏ qua AI Builder khi varCsvFiltered rỗng).
+Phần 2: Sửa Bước 2.1 & Bước 2.2 (Xóa 6 Append to array và 4 Condition lồng nhau)
+Bước 2.1: Thiết lập Get_PDF_Files và 3 bộ lọc Main / PM / AM
+ * Đặt 2 Compose là PdfBaseName và PdfFolderPath ngay dưới Bước 1.7 (cùng cấp với Bước 1.7).
+ * Thêm Scope đặt tên Scope_Try_Get_PDF, bên trong đặt SharePoint – Get files (properties only) đặt tên Get_PDF_Files (ô Filter Query để trống, chỉ điền Limit Entries to Folder = outputs('PdfFolderPath')).
+ * Thêm action Filter array đầu tiên đặt tên Check_Main_PDF ngay dưới Scope_Try_Get_PDF:
+   * Bắt buộc cấu hình: Bấm ... trên Check_Main_PDF → Settings / Configure run after → tick chọn cả Is successful và Has failed (để nếu thư mục ngày chưa có thì Flow không dừng).
+   * From (fx): coalesce(outputs('Get_PDF_Files')?['body/value'], json('[]'))
+   * Advanced mode:
+     @equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), '.pdf')))
+
+ * Thêm tiếp 2 action Filter array nối ngay bên dưới (chạy mặc định sau action trước, dùng chung ô From (fx) là coalesce(outputs('Get_PDF_Files')?['body/value'], json('[]'))):
+   * Check_PM_PDF (Advanced mode):
+     @or(equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), 'pm.pdf'))), equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), '_pm.pdf'))))
+
+   * Check_AM_PDF (Advanced mode):
+     @or(equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), 'am.pdf'))), equals(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(concat(outputs('PdfBaseName'), '_am.pdf'))))
+
+Bước 2.2: Thay toàn bộ Condition + Append cũ bằng 4 action thẳng hàng
+Xóa sạch các khối Condition (Check_Main, Check_PM, Check_AM...) và các action Append to array variable cũ của Bước 2.2, sau đó thêm lần lượt 4 action ngay dưới Check_AM_PDF:
+ * Action 1 — Compose (đổi tên: Build_PDF_Queue):
+   * Bấm vào ô Inputs → chọn tab fx (Expression) → dán nguyên khối sau rồi bấm Add:
+     if(equals(length(variables('varCsvFiltered')), 0), json('[]'), if(greater(length(body('Check_Main_PDF')), 0), createArray(addProperty(addProperty(addProperty(json('{}'), 'SourceTag', 'MAIN'), 'FileName', coalesce(first(body('Check_Main_PDF'))?['{FilenameWithExtension}'], '')), 'Identifier', coalesce(first(body('Check_Main_PDF'))?['{Identifier}'], ''))), union(if(greater(length(body('Check_PM_PDF')), 0), createArray(addProperty(addProperty(addProperty(json('{}'), 'SourceTag', 'PM'), 'FileName', coalesce(first(body('Check_PM_PDF'))?['{FilenameWithExtension}'], '')), 'Identifier', coalesce(first(body('Check_PM_PDF'))?['{Identifier}'], ''))), json('[]')), if(greater(length(body('Check_AM_PDF')), 0), createArray(addProperty(addProperty(addProperty(json('{}'), 'SourceTag', 'AM'), 'FileName', coalesce(first(body('Check_AM_PDF'))?['{FilenameWithExtension}'], '')), 'Identifier', coalesce(first(body('Check_AM_PDF'))?['{Identifier}'], ''))), json('[]')))))
+
+   (Biểu thức đã bọc coalesce(..., '') để tránh lỗi khi 1 nhánh if trống, tự trả về [] nếu varCsvFiltered rỗng để không tốn Credit AI Builder, và luôn xếp PM trước AM.)
+ * Action 2 — Compose (đổi tên: Merge_Missing_PDF):
+   * Bấm tab fx → dán:
+     union(variables('varMissingPDF'), if(equals(length(variables('varCsvFiltered')), 0), json('[]'), if(greater(length(body('Check_Main_PDF')), 0), json('[]'), if(and(equals(length(body('Check_PM_PDF')), 0), equals(length(body('Check_AM_PDF')), 0)), createArray(concat(outputs('PdfBaseName'), '.pdf')), union(if(equals(length(body('Check_PM_PDF')), 0), createArray(concat(outputs('PdfBaseName'), '_pm.pdf')), json('[]')), if(equals(length(body('Check_AM_PDF')), 0), createArray(concat(outputs('PdfBaseName'), '_am.pdf')), json('[]')))))))
+
+ * Action 3 — Set variable (đổi tên: Set_varMissingPDF):
+   * Name: varMissingPDF
+   * Value (fx): outputs('Merge_Missing_PDF')
+ * Action 4 — Set variable (đổi tên: Set_varHaveMultiplePdf):
+   * Name: varHaveMultiplePdf
+   * Value (fx): equals(length(outputs('Build_PDF_Queue')), 2)
+Phần 3: Sửa Bước 2.3 (Xóa Loop_AI_Rows + Append to array)
+ * Tại vòng lặp Apply_to_each_PDF_AI (đặt ngay dưới Set_varHaveMultiplePdf):
+   * Đổi ô Select an output (fx) thành: outputs('Build_PDF_Queue')
+   * Kiểm tra Settings → Concurrency Control đang bật và ở mức 1.
+ * Giữ nguyên 2 action đầu bên trong Apply_to_each_PDF_AI:
+   * Get_file_content_PDF (File Identifier: items('Apply_to_each_PDF_AI')?['Identifier'])
+   * Run_AI_PDF_Model (AI Builder – Extract information from documents)
+ * Xóa hẳn vòng lặp con Loop_AI_Rows và action Append to array variable cũ bên trong Apply_to_each_PDF_AI, rồi thay bằng Cách A hoặc Cách B tương ứng với AI Model bạn đã train:
+Cách A — Nếu AI Model của bạn trả về dạng Table (nhiều dòng tài khoản)
+Thêm lần lượt 4 action ngay dưới Run_AI_PDF_Model (vẫn bên trong Apply_to_each_PDF_AI):
+ * Compose (đổi tên: AI_Entries):
+   * Inputs (fx): (thay AccountTable bằng đúng tên bảng trong AI Model của bạn)
+     coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/tables/AccountTable/entries'], json('[]'))
+
+ * Select (đổi tên: Map_AI_Rows):
+   * From (fx): range(0, length(outputs('AI_Entries')))
+   * Map (giữ nguyên chế độ bảng Key – Value mặc định, không cần bấm nút chữ T; nhập từng dòng Value qua tab fx):
+     | Key | Value (nhập ở tab fx) |
+     |---|---|
+     | RowIdx | item() |
+     | SourceTag | items('Apply_to_each_PDF_AI')?['SourceTag'] |
+     | FileName | items('Apply_to_each_PDF_AI')?['FileName'] |
+     | AccountText | trim(coalesce(outputs('AI_Entries')[item()]?['AccountText']?['value'], '')) |
+     | BalanceRaw | trim(coalesce(outputs('AI_Entries')[item()]?['BalanceAmount']?['value'], '0')) |
+     | Confidence | coalesce(outputs('AI_Entries')[item()]?['BalanceAmount']?['confidence'], 1) |
+   (Đổi AccountText, BalanceAmount khớp với tên cột thật của AI Model.)
+ * Compose (đổi tên: Merge_PDF_Extracted):
+   * Inputs (fx):
+     union(variables('varPdfExtractedData'), body('Map_AI_Rows'))
+
+ * Set variable (đổi tên: Set_varPdfExtractedData):
+   * Name: varPdfExtractedData
+   * Value (fx): outputs('Merge_PDF_Extracted')
+Cách B — Nếu AI Model của bạn trả về Field đơn lẻ (không có Table)
+Chỉ cần thêm 2 action ngay dưới Run_AI_PDF_Model:
+ * Compose (đổi tên: Merge_PDF_Extracted):
+   * Inputs (fx):
+     union(variables('varPdfExtractedData'), createArray(addProperty(addProperty(addProperty(addProperty(addProperty(json('{}'), 'SourceTag', items('Apply_to_each_PDF_AI')?['SourceTag']), 'FileName', items('Apply_to_each_PDF_AI')?['FileName']), 'AccountText', trim(coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/labels/AccountText/value'], ''))), 'BalanceRaw', trim(coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/labels/BalanceAmount/value'], '0'))), 'Confidence', coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/labels/BalanceAmount/confidence'], 1))))
+
+ * Set variable (varPdfExtractedData): Value (fx) = outputs('Merge_PDF_Extracted').
+Phần 4: Làm phẳng Bước 3.4 (Tránh vượt 8 cấp bên trong Apply_to_each_BankID)
+Ở Bước 3.4 trong Apply_to_each_BankID, bản v1.1 dùng 2 Condition lồng nhau rồi mới vào Apply to each cộng tổng PDF (dễ đẩy độ sâu lên cấp 8–9). Bạn đổi 2 Condition đó thành 3 action phẳng:
+ * Đảm bảo biến varBalancePDF ở đầu Flow có kiểu Float (khởi tạo 0).
+ * Ngay dưới Selected_PDF_Matches, xóa các Condition cũ và thêm lần lượt:
+   * Set variable (Reset_varBalancePDF): Name = varBalancePDF, Value = 0.
+   * Compose (Items_To_Sum):
+     if(equals(variables('varHasSplitCsvFiles'), true), outputs('Selected_PDF_Matches'), take(outputs('Selected_PDF_Matches'), 1))
+
+     (Nếu có 1 file thì take(..., 1) lấy đúng phần tử đầu tiên giống lệnh Break; nếu tách file thì lấy hết để cộng dồn; nếu rỗng thì vòng lặp dưới chạy 0 lượt.)
+   * Apply to each (Loop_Sum_PDF_Balance, Concurrency = 1):
+     * Select an output (fx): outputs('Items_To_Sum')
+     * Bên trong thêm 1 action Increment variable:
+       * Name: varBalancePDF
+       * Value (fx):
+         float(replace(replace(replace(replace(coalesce(item()?['BalanceRaw'], '0'), ',', ''), '¥', ''), '￥', ''), ' ', ''))
+
+Phần 5: Kiểm tra nhanh trước khi bấm Save
+Sau khi sửa xong 4 phần trên, cấu trúc độ sâu và số lượng Append to array variable trên toàn Flow sẽ đạt chuẩn sau:
+ * Tổng số Append to array variable toàn Flow: chỉ còn 2 (varMissingCSV ở Bước 1.5 và varReconcileResults ở Bước 5.2).
+ * Độ sâu lồng nhau tối đa toàn Flow: 7 / 8 cấp:
+   * Scope_Try (Cấp 1)
+   * Apply_to_each_Company (Cấp 2)
+   * Condition (Check_Map_Found) (Cấp 3)
+   * Condition (length(Get_CSV_Files) > 0) (Cấp 4)
+   * Apply_to_each_PDF_AI / Apply_to_each_BankID / Cond_Has_FilterIn (Cấp 5)
+   * Map_AI_Rows / Loop_Sum_PDF_Balance / Cond_BS_Exists / Loop_FilterIn / Append varReconcileResults (Cấp 6)
+   * Increment varBalancePDF / Copy_BS_To_Working / Filter_In (Cấp 7 — an toàn dưới trần 8).
+Bạn bấm Save để kiểm tra xem còn cảnh báo ở action nào không; nếu Power Automate báo đúng tên action nào vẫn bị lỗi, gửi lại nguyên văn thông báo lỗi để mình chỉ thẳng vị trí cần gỡ nhé.
