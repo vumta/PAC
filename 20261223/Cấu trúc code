@@ -1,0 +1,32 @@
+Đặt bên trong nhánh If yes của Bước 1.5 (cùng với toàn bộ Bước 1.7 và Giai đoạn 2, 3, 4, 5.1–5.2 của công ty đó).
+Lý do bắt buộc đặt trong nhánh If yes
+ * Tránh lỗi crash khi thiếu CSV: Action Clean_CSV_Lines chỉ chạy trong nhánh If yes. Nếu đặt Bước 1.6 ra ngoài (cùng cấp với 1.5), khi công ty nào bị thiếu CSV, hàm length(body('Clean_CSV_Lines')) sẽ nhận giá trị null và làm lỗi Flow ngay lập tức.
+ * Power Automate không có lệnh Continue trong Apply to each: Để bỏ qua công ty thiếu file (chỉ ghi vào varMissingCSV ở nhánh If no rồi tự chuyển sang công ty tiếp theo), toàn bộ các bước xử lý sau đó (lọc CSV, gọi AI Builder đọc PDF, lặp Bank ID, chạy Office Script) bắt buộc phải nằm gọn trong nhánh If yes — vừa đúng nghiệp vụ, vừa tránh gọi AI Builder tốn Credit khi không có CSV.
+Sơ đồ phân cấp chuẩn trong Power Automate Cloud
+Apply_to_each_Company
+ ├── Bước 1.2: Reset biến
+ ├── Bước 1.3: Compose stCompany -> Filter_Map_By_Company -> Condition (Check_Map_Found)
+ │    ├── If no  -> (Để trống / bỏ qua công ty chưa khai báo trong tblMap)
+ │    └── If yes
+ │         ├── Bước 1.3 (tiếp): 5 Compose cấu hình (stFilterInName... CsvFolderPath)
+ │         ├── Bước 1.4: Get_CSV_Files
+ │         └── Bước 1.5: Condition (length(Get_CSV_Files) > 0)
+ │              ├── If no  -> Append vào varMissingCSV (tự sang công ty tiếp theo)
+ │              └── If yes
+ │                   ├── Bước 1.5 (tiếp): Apply_to_each_CSV_File -> Split_Merged_CSV -> Clean_CSV_Lines
+ │                   ├── Bước 1.6: Map_CSV_To_JSON -> Set varCsvFiltered
+ │                   ├── Bước 1.7: 3 khối Filter nối tiếp (Filter In / Out Name / Out Bank ID)
+ │                   └── Condition (length(variables('varCsvFiltered')) > 0)
+ │                        ├── If no  -> (Để trống, CSV bị lọc hết dòng thì bỏ qua không gọi AI/Excel)
+ │                        └── If yes
+ │                             ├── Giai đoạn 2: Tìm PDF & gọi AI Builder (cấp Công ty)
+ │                             └── Giai đoạn 3 -> 4 -> 5.1, 5.2: Get_All_BS_Files -> Apply_to_each_BankID
+ │                                  ├── Copy/Create file vào /00_Working_Output + Delay 5s
+ │                                  ├── Run Office Script (ProcessBankStatement_Full)
+ │                                  └── Publish về thư mục gốc + Delete file tạm + Append varReconcileResults
+ │
+└── (NGOÀI Apply_to_each_Company)
+     └── Bước 5.3 & 5.4: Dựng HTML Table, danh sách Missing Files & Gửi Summary Email
+
+> Mẹo để giao diện Flow dễ nhìn (đỡ bị lồng quá sâu): Bên trong nhánh If yes của Bước 1.5, bạn gom Bước 1.6 + 1.7 vào 1 Scope (Scope_1_Filter_CSV), Giai đoạn 2 vào 1 Scope (Scope_2_AI_Read_PDF), và Giai đoạn 3–5.2 vào 1 Scope (Scope_3_Process_BankIDs). Khi chỉnh sửa có thể thu gọn (collapse) từng khối rất gọn.
+> 
