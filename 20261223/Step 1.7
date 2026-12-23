@@ -1,0 +1,92 @@
+Bước 1.7 nằm ngay bên dưới Bước 1.6 (trong nhánh If yes của Bước 1.5, sau khi bạn đã gán varCsvFiltered = body('Map_CSV_To_JSON')) và gồm 3 khối Condition chạy nối tiếp nhau (cùng cấp, khối này xong mới chạy sang khối tiếp theo).
+(Lưu ý: Bạn có thể gom cả 3 khối này vào chung 1 Scope đặt tên Scope_1_7_Filter_CSV cho gọn giao diện Flow.)
+Khối 1: Xử lý FILTER IN NAME (Giữ lại các dòng khớp tên ngân hàng)
+1. Thêm action Condition (đổi tên thành Cond_Has_FilterIn):
+ * Ô bên trái (fx): outputs('stFilterInName')
+ * Phép so sánh: is not equal to
+ * Ô bên phải: (để trống)
+   (Hoặc dùng fx: not(empty(outputs('stFilterInName'))) is equal to true.)
+2. Bên trong nhánh If yes:
+ * Action 1.1 – Set variable: Reset biến tạm varTempFilterIn về mảng rỗng:
+   * Name: varTempFilterIn
+   * Value (fx): json('[]') (hoặc gõ thẳng [])
+ * Action 1.2 – Apply to each (đổi tên thành Loop_FilterIn):
+   * Select an output (fx):
+     split(outputs('stFilterInName'), ',')
+
+   * Bắt buộc cấu hình: Bấm ... → Settings → bật Concurrency Control → kéo Degree of Parallelism về 1.
+   * Bên trong Loop_FilterIn, tạo lần lượt 3 action:
+     * Filter array (đổi tên thành Filter_In):
+       * From (fx): variables('varCsvFiltered')
+       * Bấm Edit in advanced mode và dán:
+         @and(not(equals(trim(items('Loop_FilterIn')), '')), contains(item()?['Col1_BankName'], trim(items('Loop_FilterIn'))))
+
+         (Vế not(equals(trim(...), '')) để chống lỗi nếu trong bảng Map vô tình gõ dư dấu phẩy cuối chuỗi như "IF, I F, ".)
+     * Compose (đổi tên thành Union_FilterIn):
+       * Inputs (fx):
+         union(variables('varTempFilterIn'), body('Filter_In'))
+
+       * (Bắt buộc dùng bước Compose trung gian này vì Power Automate báo lỗi self-reference nếu bạn gọi variables('varTempFilterIn') ngay bên trong action Set variable của chính nó.)
+     * Set variable:
+       * Name: varTempFilterIn
+       * Value (fx): outputs('Union_FilterIn')
+ * Action 1.3 – Set variable (đặt NGOÀI Loop_FilterIn, vẫn trong nhánh If yes của Cond_Has_FilterIn):
+   * Name: varCsvFiltered
+   * Value (fx): variables('varTempFilterIn')
+3. Nhánh If no: Để trống (giữ nguyên toàn bộ varCsvFiltered để đi tiếp sang Khối 2).
+Khối 2: Xử lý FILTER OUT NAME (Loại bỏ các dòng chứa tên ngân hàng bị chặn)
+Đặt ngay bên dưới Cond_Has_FilterIn (cùng cấp với Khối 1).
+1. Thêm action Condition (đổi tên thành Cond_Has_FilterOut_Name):
+ * Ô bên trái (fx): outputs('stFilterOutName')
+ * Phép so sánh: is not equal to
+ * Ô bên phải: (để trống)
+2. Bên trong nhánh If yes:
+ * Action 2.1 – Apply to each (đổi tên thành Loop_FilterOut_Name):
+   * Select an output (fx):
+     split(outputs('stFilterOutName'), ',')
+
+   * Bắt buộc cấu hình: Bấm ... → Settings → bật Concurrency Control → kéo về 1.
+   * Bên trong Loop_FilterOut_Name, tạo lần lượt 2 action:
+     * Filter array (đổi tên thành Filter_Out_Name):
+       * From (fx): variables('varCsvFiltered')
+       * Bấm Edit in advanced mode và dán:
+         @or(equals(trim(items('Loop_FilterOut_Name')), ''), not(contains(item()?['Col1_BankName'], trim(items('Loop_FilterOut_Name')))))
+
+         (Vế or(equals(trim(...), ''), ...) cực kỳ quan trọng: nếu có từ khóa rỗng do dư dấu phẩy trong bảng Map, hàm not(contains(..., '')) sẽ trả về false và xóa sạch 100% dữ liệu; thêm vế or sẽ tự động bỏ qua từ khóa rỗng đó.)
+     * Set variable:
+       * Name: varCsvFiltered
+       * Value (fx): body('Filter_Out_Name')
+         (Gán đè trực tiếp được vì Filter_Out_Name đã tách biến nguồn ra khỏi action Set variable.)
+3. Nhánh If no: Để trống.
+Khối 3: Xử lý FILTER OUT BANK ID (Loại bỏ các dòng chứa Bank ID bị chặn)
+Đặt ngay bên dưới Cond_Has_FilterOut_Name (cùng cấp với Khối 1 & Khối 2).
+1. Thêm action Condition (đổi tên thành Cond_Has_FilterOut_ID):
+ * Ô bên trái (fx): outputs('stFilterOutBankID')
+ * Phép so sánh: is not equal to
+ * Ô bên phải: (để trống)
+2. Bên trong nhánh If yes:
+ * Action 3.1 – Apply to each (đổi tên thành Loop_FilterOut_ID):
+   * Select an output (fx):
+     split(outputs('stFilterOutBankID'), ',')
+
+   * Bắt buộc cấu hình: Bấm ... → Settings → bật Concurrency Control → kéo về 1.
+   * Bên trong Loop_FilterOut_ID, tạo lần lượt 2 action:
+     * Filter array (đổi tên thành Filter_Out_ID):
+       * From (fx): variables('varCsvFiltered')
+       * Bấm Edit in advanced mode và dán:
+         @or(equals(trim(items('Loop_FilterOut_ID')), ''), not(contains(item()?['Col0_BankID'], trim(items('Loop_FilterOut_ID')))))
+
+     * Set variable:
+       * Name: varCsvFiltered
+       * Value (fx): body('Filter_Out_ID')
+3. Nhánh If no: Để trống.
+Chốt cuối Bước 1.7 (Trước khi vào Giai đoạn 2 — AI Builder đọc PDF)
+Ngay bên dưới Khối 3, thêm 1 Condition (Cond_Has_Filtered_Rows):
+ * Ô bên trái (fx): length(variables('varCsvFiltered'))
+ * Phép so sánh: is greater than
+ * Ô bên phải: 0
+ * Đặt toàn bộ Giai đoạn 2 và Giai đoạn 3 → 5.2 vào nhánh If yes (tránh tốn credit AI Builder nếu toàn bộ dòng CSV của công ty đó đều bị lọc hết).
+3 điểm dễ dính lỗi cần kiểm tra lại khi chạy thử
+ * Phân biệt chữ hoa/thường: Hàm contains() trong Power Automate phân biệt hoa/thường giống hệt .Contains() của UiPath. Nếu dữ liệu thực tế có lúc viết hsbc chữ thường, bọc cả 2 vế bằng toUpper(...).
+ * Tên action vòng lặp: Nếu bạn giữ nguyên tên mặc định Apply to each 1, Apply to each 2 thay vì đổi thành Loop_FilterIn, Loop_FilterOut_Name, Loop_FilterOut_ID, hãy nhớ sửa chuỗi bên trong items('...') cho khớp (mọi dấu cách thay bằng _).
+ * Tránh lỗi null trên cột trống: Nếu có dòng CSV bị lỗi thiếu cột làm Col1_BankName hoặc Col0_BankID bị null, bọc coalesce(item()?['Col1_BankName'], '') bên trong contains(...).
