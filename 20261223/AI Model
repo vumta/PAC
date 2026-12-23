@@ -1,0 +1,47 @@
+Với bảng đầu ra từ AI Builder gồm 4 cột PDF_ACCOUNT_INDICATOR_ONE, PDF_ACCOUNT_INDICATOR_TWO, PDF_INDICATOR_BALANCE, PAGE_NUMBER, Bước 2.1 và Bước 2.2 giữ nguyên (vẫn dùng Build_PDF_Queue để tránh lỗi quá 8 action Append to array variable). Bạn chỉ cần cập nhật Bước 2.3 để đọc đúng 4 cột này và đồng bộ lại bộ lọc ở Bước 3.4.
+1. Cập nhật Bước 2.3 — Đọc Table từ AI Model trong Apply_to_each_PDF_AI
+Bên trong vòng lặp Apply_to_each_PDF_AI (duyệt outputs('Build_PDF_Queue'), Concurrency Control = 1), ngay dưới 2 action Get_file_content_PDF và Run_AI_PDF_Model, cấu hình 4 action nối tiếp (không dùng Loop_AI_Rows và không dùng Append to array variable):
+Action 1: Compose (đổi tên: AI_Entries)
+Lấy danh sách các dòng trong bảng Table mà AI Builder trả ra (có coalesce chống null nếu trang không có bảng):
+coalesce(outputs('Run_AI_PDF_Model')?['body/responsev2/predictionOutput/tables/Table/entries'], json('[]'))
+
+(Nếu khi train AI Model bạn đặt tên bảng khác chữ Table, hãy chạy Test 1 lần → mở Show raw outputs của Run_AI_PDF_Model → xem đúng key nằm dưới predictionOutput/tables/ và thay vào chữ Table ở trên.)
+Action 2: Select (đổi tên: Map_AI_Rows)
+ * From (tab fx): (bọc if để an toàn tuyệt đối khi AI_Entries có 0 dòng)
+   if(greater(length(outputs('AI_Entries')), 0), range(0, length(outputs('AI_Entries'))), json('[]'))
+
+ * Map (để chế độ bảng Key – Value mặc định, mỗi ô Value nhập qua tab fx):
+| Key | Value (nhập ở tab fx) |
+|---|---|
+| RowIdx | item() |
+| SourceTag | items('Apply_to_each_PDF_AI')?['SourceTag'] |
+| FileName | items('Apply_to_each_PDF_AI')?['FileName'] |
+| PageNumber | trim(string(coalesce(outputs('AI_Entries')[item()]?['PAGE_NUMBER']?['value'], outputs('AI_Entries')[item()]?['PAGE_NUMBER']?['text'], ''))) |
+| IndicatorOne | trim(string(coalesce(outputs('AI_Entries')[item()]?['PDF_ACCOUNT_INDICATOR_ONE']?['value'], outputs('AI_Entries')[item()]?['PDF_ACCOUNT_INDICATOR_ONE']?['text'], ''))) |
+| IndicatorTwo | trim(string(coalesce(outputs('AI_Entries')[item()]?['PDF_ACCOUNT_INDICATOR_TWO']?['value'], outputs('AI_Entries')[item()]?['PDF_ACCOUNT_INDICATOR_TWO']?['text'], ''))) |
+| BalanceRaw | trim(string(coalesce(outputs('AI_Entries')[item()]?['PDF_INDICATOR_BALANCE']?['value'], outputs('AI_Entries')[item()]?['PDF_INDICATOR_BALANCE']?['text'], ''))) |
+| Confidence | coalesce(outputs('AI_Entries')[item()]?['PDF_INDICATOR_BALANCE']?['confidence'], 1) |
+(Bọc cả ?['value'] và ?['text'] trong coalesce giúp đọc đúng bất kể cột đó trong AI Builder được định nghĩa kiểu Text hay Number; giữ RowIdx và PageNumber để union() không xóa nhầm 2 dòng có số dư giống nhau.)
+Action 3: Compose (đổi tên: Merge_PDF_Extracted)
+Gộp kết quả file PDF hiện tại vào mảng cache varPdfExtractedData (tránh lỗi self-reference của Set variable):
+union(variables('varPdfExtractedData'), body('Map_AI_Rows'))
+
+Action 4: Set variable (đổi tên: Set_varPdfExtractedData)
+ * Name: varPdfExtractedData
+ * Value (tab fx): outputs('Merge_PDF_Extracted')
+2. Đồng bộ lại Bước 3.4 — Tra cứu trên varPdfExtractedData theo 2 cột Indicator mới
+Do mảng cache ở Giai đoạn 2 hiện tách thành IndicatorOne (PDF_ACCOUNT_INDICATOR_ONE), IndicatorTwo (PDF_ACCOUNT_INDICATOR_TWO) và BalanceRaw (PDF_INDICATOR_BALANCE), bạn cập nhật 2 Filter array ở Bước 3.4 trong Apply_to_each_BankID để khớp đúng logic đối soát (tìm 7 ký tự cuối số tài khoản trên 1 trong 2 cột Indicator và bắt buộc dòng đó phải có số dư):
+ * Filter array (Match_PDF_PM_Or_Main) — From: variables('varPdfExtractedData') → Edit in advanced mode:
+   @and(or(equals(item()?['SourceTag'], 'MAIN'), equals(item()?['SourceTag'], 'PM')), not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')), or(contains(coalesce(item()?['IndicatorOne'], ''), outputs('stAccLast7')), contains(coalesce(item()?['IndicatorTwo'], ''), outputs('stAccLast7'))))
+
+ * Filter array (Match_PDF_AM) — From: variables('varPdfExtractedData') → Edit in advanced mode:
+   @and(equals(item()?['SourceTag'], 'AM'), not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')), or(contains(coalesce(item()?['IndicatorOne'], ''), outputs('stAccLast7')), contains(coalesce(item()?['IndicatorTwo'], ''), outputs('stAccLast7'))))
+
+ * Làm sạch chuỗi số dư trong Increment variable (varBalancePDF): Nếu cột PDF_INDICATOR_BALANCE có lẫn chữ 残高, dấu phẩy hoặc ký hiệu tiền tệ ¥/￥, dùng biểu thức này để ép sang float an toàn:
+   float(replace(replace(replace(replace(replace(replace(coalesce(item()?['BalanceRaw'], '0'), ',', ''), '¥', ''), '￥', ''), '残', ''), '高', ''), ' ', ''))
+
+3. Lưu ý kiểm tra tên key JSON khi chạy Test
+Khi bạn chạy Test action Run_AI_PDF_Model, hãy mở Show raw outputs kiểm tra 2 điểm sau:
+ * Tên cột có dấu cách hay gạch dưới: Nếu AI Builder sinh key đúng y nguyên PDF_ACCOUNT_INDICATOR_ONE thì dùng thẳng code trên. Nếu AI Builder bỏ gạch dưới hoặc thêm hậu tố (ví dụ PDF_x0020_...), sửa chính xác tên key trong bảng Map_AI_Rows.
+ * Trường hợp 1 tài khoản trải dài nhiều trang: Điều kiện not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')) ở Bước 3.4 sẽ tự động bỏ qua các trang giữa không có số dư và chỉ giữ đúng trang cuối cùng có PDF_INDICATOR_BALANCE giống logic UiPath gốc.
+Trong thực tế test AI Model của bạn, cột PDF_INDICATOR_BALANCE đang trả về thuần số (VD: 1,234,567) hay kèm cả chuỗi nhãn tiếng Nhật để mình điều chỉnh tiếp nếu cần?
