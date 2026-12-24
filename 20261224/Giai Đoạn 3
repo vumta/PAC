@@ -1,0 +1,143 @@
+Giai đoạn 3 nằm ngay bên dưới Giai đoạn 2 (Apply_to_each_PDF_AI), cùng cấp với Giai đoạn 2 bên trong nhánh If yes của Bước 1.5 (vẫn thuộc vòng lặp Apply_to_each_Company). Các bước dưới đây bám sát Detail_Design_PA_Cloud_v1.1_3.docx, đồng thời giữ cấu trúc phẳng (không lồng thêm Condition thừa) để đảm bảo an toàn dưới giới hạn 8 cấp lồng nhau của Power Automate Cloud.
+Bước 3.1 — Quét thư mục Bank Statement & Lấy danh sách Unique Bank IDs
+Thực hiện 1 lần cho mỗi Công ty trước khi mở vòng lặp Bank ID.
+ * Action 1: SharePoint – Get files (properties only) (đổi tên: Get_All_BS_Files)
+   * Site Address: Chọn SharePoint Site chứa thư mục Bank Statement.
+   * Library Name: Documents (hoặc Shared Documents).
+   * Limit Entries to Folder (tab fx):
+     concat('/Shared Documents/Bank_Statement_Root/', outputs('stCompany'))
+
+     (Thay /Shared Documents/Bank_Statement_Root/ bằng đường dẫn gốc thực tế trên SharePoint của bạn.)
+   * Include Nested Items: No (chỉ quét trực tiếp trong thư mục công ty).
+   * Top Count: 500
+   * Filter Query: Để trống.
+   * Settings (...) → Retry Policy: Chọn Fixed Interval, Count: 3, Interval: PT30S.
+ * Action 2: Select (đổi tên: Extract_BankIDs)
+   * From (tab fx):
+     variables('varCsvFiltered')
+
+   * Map: Bấm biểu tượng chữ T ở góc phải để chuyển sang chế độ Text (mảng 1 chiều), sau đó nhập ở tab fx:
+     item()?['Col0_BankID']
+
+ * Action 3: Compose (đổi tên: Unique_BankIDs)
+   * Inputs (tab fx): Dùng union() tự gộp với chính nó để loại bỏ Bank ID trùng lặp:
+     union(body('Extract_BankIDs'), body('Extract_BankIDs'))
+
+   (Nếu varCsvFiltered rỗng do bị lọc hết ở Bước 1.7, Unique_BankIDs sẽ trả về [] và vòng lặp Bước 3.2 tự bỏ qua 0 lượt mà không báo lỗi.)
+Bước 3.2 — Khởi tạo vòng lặp Bank ID
+ * Ngay dưới Unique_BankIDs, thêm action Apply to each (đổi tên: Apply_to_each_BankID).
+ * Select an output from previous steps (tab fx):
+   outputs('Unique_BankIDs')
+
+ * Bắt buộc cấu hình tuần tự: Bấm dấu ... trên Apply_to_each_BankID → Settings → bật Concurrency Control → kéo Degree of Parallelism về 1 (tránh xung đột biến dùng chung như varBalancePDF, varWorkingFileId, varFinalBSFileName giữa các luồng).
+(Toàn bộ Bước 3.3, 3.4, 3.5 — và sau này là Giai đoạn 4, Bước 5.1, 5.2 — đều nằm bên trong Apply_to_each_BankID.)
+Bước 3.3 — Lọc CSV theo Bank ID & Lấy 7 ký tự cuối số tài khoản
+Thêm lần lượt 3 action ở đầu vòng lặp Apply_to_each_BankID:
+ * Action 1: Filter array (đổi tên: CSV_By_BankID)
+   * From (tab fx): variables('varCsvFiltered')
+   * Condition (Edit in advanced mode):
+     @equals(item()?['Col0_BankID'], items('Apply_to_each_BankID'))
+
+ * Action 2: Compose (đổi tên: stBankAccountNumber)
+   * Lấy giá trị cột số tài khoản (Cột H = index 7) của dòng đầu tiên trong CSV_By_BankID:
+   * Inputs (tab fx):
+     trim(split(first(body('CSV_By_BankID'))?['RawLine'], ',')[7])
+
+ * Action 3: Compose (đổi tên: stAccLast7)
+   * Tương đương hàm Right(stBankAccountNumber, 7) trong UiPath, có guard trường hợp số tài khoản ngắn hơn 7 ký tự:
+   * Inputs (tab fx):
+     if(greaterOrEquals(length(outputs('stBankAccountNumber')), 7), substring(outputs('stBankAccountNumber'), sub(length(outputs('stBankAccountNumber')), 7), 7), outputs('stBankAccountNumber'))
+
+Bước 3.4 — Tra cứu & Tính varBalancePDF từ Cache AI (Trên RAM)
+Bước này thay thế hoàn toàn PDF_GetActualPDF và PDF_GetTotalDailyBalance bằng cách tra cứu mảng varPdfExtractedData đã đọc sẵn ở Giai đoạn 2 (ưu tiên MAIN/PM trước AM, không tốn thêm Credit AI Builder).
+1. Lọc kết quả khớp từ varPdfExtractedData (2 action Filter array)
+Cả 2 action đều đặt From (tab fx): variables('varPdfExtractedData'). Bấm Edit in advanced mode và chọn đúng bộ công thức khớp với tên cột bạn đã map ở Bước 2.3:
+ * Nếu Bước 2.3 bạn đã map theo 4 cột AI Model (IndicatorOne, IndicatorTwo, BalanceRaw):
+   * Match_PDF_PM_Or_Main:
+     @and(or(equals(item()?['SourceTag'], 'MAIN'), equals(item()?['SourceTag'], 'PM')), not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')), or(contains(coalesce(item()?['IndicatorOne'], ''), outputs('stAccLast7')), contains(coalesce(item()?['IndicatorTwo'], ''), outputs('stAccLast7'))))
+
+   * Match_PDF_AM:
+     @and(equals(item()?['SourceTag'], 'AM'), not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')), or(contains(coalesce(item()?['IndicatorOne'], ''), outputs('stAccLast7')), contains(coalesce(item()?['IndicatorTwo'], ''), outputs('stAccLast7'))))
+
+ * Nếu Bước 2.3 bạn giữ nguyên 1 cột AccountText đúng như bảng mẫu trong tài liệu v1.1:
+   * Match_PDF_PM_Or_Main:
+     @and(or(equals(item()?['SourceTag'], 'MAIN'), equals(item()?['SourceTag'], 'PM')), or(contains(coalesce(item()?['AccountText'], ''), concat(variables('varPdfIndicator1'), ' ', outputs('stAccLast7'))), contains(coalesce(item()?['AccountText'], ''), concat(variables('varPdfIndicator2'), ' ', outputs('stAccLast7'))), contains(coalesce(item()?['AccountText'], ''), outputs('stAccLast7'))))
+
+   * Match_PDF_AM:
+     @and(equals(item()?['SourceTag'], 'AM'), or(contains(coalesce(item()?['AccountText'], ''), concat(variables('varPdfIndicator1'), ' ', outputs('stAccLast7'))), contains(coalesce(item()?['AccountText'], ''), concat(variables('varPdfIndicator2'), ' ', outputs('stAccLast7'))), contains(coalesce(item()?['AccountText'], ''), outputs('stAccLast7'))))
+
+2. Chọn nguồn ưu tiên & Tính tổng varBalancePDF (Cấu trúc phẳng chống lỗi 8 cấp lồng nhau)
+Thêm nối tiếp 4 action ngay dưới Match_PDF_AM:
+ * Compose (Selected_PDF_Matches): Ưu tiên kết quả từ MAIN/PM, nếu rỗng mới lấy từ AM:
+   if(greater(length(body('Match_PDF_PM_Or_Main')), 0), body('Match_PDF_PM_Or_Main'), body('Match_PDF_AM'))
+
+ * Set variable (Reset_varBalancePDF):
+   * Name: varBalancePDF (đảm bảo biến này đã được khởi tạo kiểu Float ở Bước 0.3).
+   * Value: 0
+ * Compose (Items_To_Sum): Nếu varHasSplitCsvFiles == false thì chỉ lấy 1 dòng khớp đầu tiên (giống lệnh Break trong UiPath); nếu true thì lấy hết để cộng dồn (nếu không khớp dòng nào, mảng rỗng [] làm vòng lặp bên dưới bỏ qua tự động):
+   if(equals(variables('varHasSplitCsvFiles'), true), outputs('Selected_PDF_Matches'), take(outputs('Selected_PDF_Matches'), 1))
+
+ * Apply to each (Loop_Sum_PDF_Balance):
+   * Select an output (fx): outputs('Items_To_Sum')
+   * Settings → Concurrency Control: Bật và đặt 1.
+   * Bên trong thêm 1 action Increment variable:
+     * Name: varBalancePDF
+     * Value (fx): Làm sạch dấu phẩy, ký hiệu tiền tệ và nhãn chữ (nếu có) trước khi ép float:
+       float(replace(replace(replace(replace(replace(replace(coalesce(item()?['BalanceRaw'], '0'), ',', ''), '¥', ''), '￥', ''), '残', ''), '高', ''), ' ', ''))
+
+Bước 3.5 — Tìm file Bank Statement & Copy (hoặc Tạo từ Template) ra /00_Working_Output
+Thêm các action sau ngay bên dưới Loop_Sum_PDF_Balance (vẫn nằm trong Apply_to_each_BankID):
+ * Action 1: Filter array (đổi tên: Find_BS_File)
+   * From (tab fx):
+     coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]'))
+
+   * Edit in advanced mode:
+     @contains(coalesce(item()?['{FilenameWithExtension}'], ''), outputs('stBankAccountNumber'))
+
+ * Action 2: Condition (đổi tên: Cond_BS_File_Exists)
+   * Ô bên trái (fx): length(body('Find_BS_File'))
+   * Phép so sánh: is greater than
+   * Ô bên phải: 0
+   Nhánh If yes (File Bank Statement ĐÃ tồn tại trên SharePoint)
+   Thêm lần lượt 4 action:
+   * Set variable: Name = varIsNewBSFile, Value (fx) = false.
+   * Set variable: Name = varFinalBSFileName, Value (fx):
+     first(body('Find_BS_File'))?['{FilenameWithExtension}']
+
+   * SharePoint – Copy file (đổi tên: Copy_BS_To_Working):
+     * Current Site Address: Site chứa Bank Statement.
+     * File to Copy (fx):
+       first(body('Find_BS_File'))?['{Identifier}']
+
+     * Destination Site Address: Site chứa thư mục đệm.
+     * Destination Folder: /Shared Documents/00_Working_Output
+     * If another file is already there: Replace
+     * Settings → Retry Policy: Fixed Interval, Count 3, Interval PT30S.
+   * Set variable: Name = varWorkingFileId, Value (fx):
+     outputs('Copy_BS_To_Working')?['body/Path']
+
+   Nhánh If no (Tài khoản mới — Chưa có file Bank Statement)
+   Thêm lần lượt 4 action:
+   * Set variable: Name = varIsNewBSFile, Value (fx) = true.
+   * Set variable: Name = varFinalBSFileName, Value (fx):
+     concat(outputs('stCompany'), '-', outputs('stBankAccountNumber'), '-', variables('varSubfit'), '.xlsx')
+
+   * SharePoint – Create file (đổi tên: Create_BS_From_Template):
+     * Site Address: Site chứa thư mục đệm.
+     * Folder Path: /Shared Documents/00_Working_Output
+     * File Name (fx): variables('varFinalBSFileName')
+     * File Content (fx): outputs('Get_Template_Content')?['body'] (đã đọc 1 lần ở Bước 0.4).
+     * Settings → Retry Policy: Fixed Interval, Count 3, Interval PT30S.
+   * Set variable: Name = varWorkingFileId, Value (fx):
+     outputs('Create_BS_From_Template')?['body/Path']
+
+ * Action 3: Delay (đặt ngay bên dưới Cond_BS_File_Exists, ngoài cả 2 nhánh If yes / If no)
+   * Count: 5
+   * Unit: Second
+   * Mục đích: Cho SharePoint hoàn tất đồng bộ metadata của file vừa copy/tạo trong /00_Working_Output, tránh lỗi 404 Not Found hoặc 423 File Locked khi gọi Office Script ở Giai đoạn 4.
+2 lưu ý quan trọng khi nối Giai đoạn 3 sang Giai đoạn 4 & 5
+ * Đường dẫn truyền vào Excel Online – Run script (Bước 4.2): Giá trị body/Path mà SharePoint Copy file / Create file trả về thường có tiền tố /Shared Documents/00_Working_Output/TenFile.xlsx, trong khi connector Excel Online (Business) đã chọn sẵn Document Library = Documents nên chỉ nhận đường dẫn tương đối /00_Working_Output/TenFile.xlsx. Nếu sang Bước 4.2 gặp lỗi 404 Item not found, chỉ cần truyền vào ô File của Run script biểu thức:
+   replace(variables('varWorkingFileId'), '/Shared Documents', '')
+
+ * Định danh file cho SharePoint – Delete file (Bước 5.1): Action Delete file của SharePoint nhận File Identifier (Id), không nhận Path có ký tự đặc biệt chưa mã hóa. Nếu bạn muốn Bước 5.1 xóa file đệm không bao giờ lỗi, có thể truyền encodeUriComponent(variables('varWorkingFileId')) hoặc dùng outputs('Copy_BS_To_Working')?['body/ItemId'] / outputs('Create_BS_From_Template')?['body/Id'].
+Bạn có cần mình hướng dẫn tiếp chi tiết từng bước cấu hình Giai đoạn 4 & Giai đoạn 5 (cách setup script trên Excel Online, truyền tham số, map output và dựng template HTML email) không?
