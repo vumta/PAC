@@ -1,0 +1,106 @@
+Về mặt nghiệp vụ, bạn rà soát hoàn toàn đúng: file Bank Statement đã tồn tại thì chỉ mở lên thêm sheet yyyy.MM và nối dữ liệu, không tạo file mới và không cần copy sang thư mục tạm. Tuy nhiên, vì file hiện có định dạng .xlsb (Excel Binary Workbook), bạn vướng phải một giới hạn cứng của nền tảng Microsoft Cloud:
+ * Connector Excel Online (Business) và Office Scripts KHÔNG hỗ trợ định dạng .xlsb (chỉ hỗ trợ định dạng chuẩn OpenXML .xlsx). Nếu bạn truyền đường dẫn file .xlsb vào action Run script, hệ thống sẽ báo lỗi ngay lập tức (InvalidFileFormat / UnsupportedMediaType), không thể mở file hay thêm sheet.
+ * Power Automate Cloud (Pure Cloud) cũng không có action miễn phí nào để convert .xlsb ↔ .xlsx (action Convert file của OneDrive chỉ chuyển sang PDF/HTML).
+1. Bảng chọn phương án xử lý .xlsb theo yêu cầu nghiệp vụ
+| Phương án | Điều kiện áp dụng | Cơ chế xử lý tại Bước 3.5 & 4.2 | Đánh giá |
+|---|---|---|---|
+| Phương án 1 (Khuyên dùng): Chuyển đổi 1 lần toàn bộ .xlsb lịch sử → .xlsx trước Go-Live | Team Kế toán đồng ý dùng chuẩn .xlsx (thực tế file tạo mới từ TemplateNonHSBC.xlsx cũng đã là .xlsx) | 100% Pure Cloud, sửa trực tiếp file .xlsx gốc (không copy, không file đệm, bỏ Bước 5.1). | Nhanh nhất, ổn định nhất, không tốn thêm license. |
+| Phương án 2A (Hybrid PAD): Gọi Power Automate Desktop xử lý file .xlsb | Business bắt buộc giữ nguyên đuôi .xlsb trên SharePoint và có máy chạy PAD | Cloud Flow chạy Giai đoạn 0–3.4 → gọi Desktop Flow (PAD) mở thẳng .xlsb bằng Excel Desktop để thêm sheet & lưu lại .xlsb → trả balanceBS về Cloud gửi Email. | Giữ nguyên 100% .xlsb & VBA; tốn license PAD + máy/VM chạy nền. |
+| Phương án 2B (Connector bên thứ 3): Convert 2 chiều .xlsb ↔ .xlsx | Business bắt buộc giữ .xlsb, không có máy chạy PAD | Dùng Cloudmersive / Encodian convert .xlsb → .xlsx ra /00_Working_Output → chạy Office Script → convert ngược .xlsx → .xlsb ghi đè gốc. | Chậm, tốn phí connector bên thứ 3, có rủi ro lệch format khi convert 2 chiều. |
+2. Hướng dẫn chi tiết Phương án 1 (Convert 1 lần sang .xlsx + Guide Bước 3.5 sửa trực tiếp không Copy)
+Bước chuẩn bị 1 lần trước Go-Live: Script PowerShell chuyển đổi hàng loạt .xlsb → .xlsx
+Đồng bộ thư mục Bank_Statement_Root trên SharePoint về máy Windows (bằng OneDrive Sync), sau đó chạy 1 lần đoạn PowerShell sau. Script dùng chính Excel Desktop nên giữ nguyên 100% các sheet cũ, công thức, border, merged cells, đồng thời tự chuyển bản .xlsb cũ vào thư mục _Backup_XLSB để đối chiếu an toàn:
+$rootFolder   = "C:\Users\<TenUser>\OneDrive - <CongTy>\Bank_Statement_Root"
+$backupFolder = "C:\Backup_BankStatement_XLSB"
+
+$excel = New-Object -ComObject Excel.Application
+$excel.Visible = $false
+$excel.DisplayAlerts = $false
+
+Get-ChildItem -Path $rootFolder -Filter "*.xlsb" -Recurse | ForEach-Object {
+    $xlsbPath = $_.FullName
+    $xlsxPath = [System.IO.Path]::ChangeExtension($xlsbPath, ".xlsx")
+
+    Write-Host "Converting: $xlsbPath"
+    $wb = $excel.Workbooks.Open($xlsbPath)
+    # 51 = xlOpenXMLWorkbook (.xlsx)
+    $wb.SaveAs($xlsxPath, 51)
+    $wb.Close($false)
+
+    # Di chuyển file .xlsb gốc ra thư mục backup (tránh tồn tại song song 2 file)
+    $relPath  = $xlsbPath.Substring($rootFolder.Length).TrimStart('\')
+    $destBack = Join-Path $backupFolder $relPath
+    $destDir  = Split-Path $destBack -Parent
+    if (!(Test-Path $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+    Move-Item -Path $xlsbPath -Destination $destBack -Force
+}
+
+$excel.Quit()
+[System.Runtime.Interopservices.Marshal]::ReleaseComObject($excel) | Out-Null
+Write-Host "Hoàn tất chuyển đổi toàn bộ .xlsb sang .xlsx!"
+
+Guide Step-by-Step Bước 3.5 cập nhật (Sửa trực tiếp không Copy + Chống crash nếu còn sót .xlsb)
+Đặt ngay dưới Loop_Sum_PDF_Balance (bên trong Apply_to_each_BankID). Thiết kế dưới đây dùng Switch (không tăng độ sâu quá 7/8 cấp và không thêm Append to array variable):
+1. Lọc tách biệt .xlsx và .xlsb (2 action Filter array)
+Cả 2 action đều đặt From (tab fx): coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]')).
+ * Action 1 — Filter array (Find_BS_File_XLSX): Tìm file .xlsx đã sẵn sàng sửa trực tiếp (Edit in advanced mode):
+   @and(contains(coalesce(item()?['{FilenameWithExtension}'], ''), outputs('stBankAccountNumber')), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+ * Action 2 — Filter array (Find_BS_File_XLSB): Phát hiện nếu trong thư mục vẫn còn sót file .xlsb chưa convert (Edit in advanced mode):
+   @and(contains(coalesce(item()?['{FilenameWithExtension}'], ''), outputs('stBankAccountNumber')), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsb'))
+
+2. Xác định chế độ xử lý (1 action Compose)
+ * Action 3 — Compose (BS_File_Mode): Nhập ở tab fx:
+   if(greater(length(body('Find_BS_File_XLSX')), 0), 'EXIST_XLSX', if(greater(length(body('Find_BS_File_XLSB')), 0), 'UNSUPPORTED_XLSB', 'CREATE_NEW'))
+
+3. Rẽ 3 nhánh bằng Switch (Switch_BS_File_Mode)
+ * On (tab fx): outputs('BS_File_Mode')
+ * Case 1 — Equals: EXIST_XLSX (File đã tồn tại → Sửa trực tiếp trên SharePoint, KHÔNG Copy, KHÔNG Delay):
+   * Set variable (varIsNewBSFile): Value (fx) = false
+   * Set variable (varFinalBSFileName): Value (fx) = first(body('Find_BS_File_XLSX'))?['{FilenameWithExtension}']
+   * Set variable (varWorkingFileId): (Đường dẫn tương đối để Run script mở thẳng file gốc và tạo thêm sheet yyyy.MM)
+     replace(concat('/', first(body('Find_BS_File_XLSX'))?['{FullPath}']), '/Shared Documents', '')
+
+ * Case 2 — Equals: CREATE_NEW (Tài khoản mới chưa có file → Tạo từ TemplateNonHSBC.xlsx thẳng vào thư mục Công ty):
+   * Set variable (varIsNewBSFile): Value (fx) = true
+   * Set variable (varFinalBSFileName): Value (fx) =
+     concat(outputs('stCompany'), '-', outputs('stBankAccountNumber'), '-', variables('varSubfit'), '.xlsx')
+
+   * SharePoint – Create file (Create_BS_From_Template):
+     * Folder Path (fx): concat('/Shared Documents/Bank_Statement_Root/', outputs('stCompany'))
+     * File Name (fx): variables('varFinalBSFileName')
+     * File Content (fx): outputs('Get_Template_Content')?['body']
+     * Settings → Retry Policy: Fixed Interval, Count 3, Interval PT30S.
+   * Set variable (varWorkingFileId): Value (fx) =
+     replace(outputs('Create_BS_From_Template')?['body/Path'], '/Shared Documents', '')
+
+   * Delay: 5 Seconds (chỉ cần chờ đồng bộ metadata cho file vừa tạo mới).
+ * Case 3 — Equals: UNSUPPORTED_XLSB (Còn sót file .xlsb chưa convert → Bỏ qua an toàn, báo vào Email):
+   * Set variable (varWorkingFileId): Value (fx) = string('')
+   * Compose (Merge_Missing_XLSB):
+     union(variables('varMissingBS'), createArray(concat(first(body('Find_BS_File_XLSB'))?['{FilenameWithExtension}'], ' (File .xlsb - can chuyen doi sang .xlsx)')))
+
+   * Set variable (varMissingBS): Value (fx) = outputs('Merge_Missing_XLSB')
+4. Chặn gọi Office Script khi rơi vào Case 3 (Nối sang Giai đoạn 4 & 5.2)
+Ngay bên dưới Switch_BS_File_Mode, thêm 1 Condition (Cond_Ready_Run_Script):
+ * Điều kiện (fx): not(empty(variables('varWorkingFileId'))) is equal to true
+ * Nhánh If yes: Đặt Bước 4.1 (Format_Rows_2D), Bước 4.2 (Run_BS_OfficeScript) và Bước 5.2 (Append_Reconcile_Result). (Độ sâu tối đa dừng ở cấp 7/8.)
+ * Bước 5.1 (Copy đè & Delete file tạm): Xóa bỏ hoàn toàn vì Office Script đã lưu trực tiếp trên file gốc ở /Bank_Statement_Root/<Company>/.
+3. Hướng dẫn Phương án 2 (Chỉ dùng khi Business BẮT BUỘC giữ đuôi .xlsb)
+Cách 2A — Kết hợp Power Automate Desktop (PAD) (Khuyên dùng nếu phải giữ .xlsb)
+Giữ nguyên toàn bộ Cloud Flow ở Giai đoạn 0, 1, 2, 3.1–3.4 và 5.2–5.4; chỉ thay thế Bước 3.5 + Giai đoạn 4 như sau:
+ * Tạo 1 Desktop Flow (PAD_Update_BankStatement_XLSB) có:
+   * Input variables: inFilePath (đường dẫn file .xlsb trên thư mục OneDrive đã sync, hoặc URL tải từ SharePoint), inTemplatePath (đường dẫn TemplateNonHSBC.xlsx), inIsNewFile (Boolean), inRunDateIso (String), inCsvRowsJson (String).
+   * Output variables: outStatus (String), outBalanceBS (Number), outErrorMsg (String).
+   * Logic bên trong PAD: Mở file .xlsb bằng Excel Desktop (hoặc chạy 1 script PowerShell/VBScript thao tác Excel COM trực tiếp trên .xlsb) để: kiểm tra sheet yyyy.MM → nếu chưa có thì nhân bản sheet tháng gần nhất (hoặc copy sheet mẫu từ TemplateNonHSBC.xlsx — Excel Desktop copy được giữa 2 workbook bình thường) → xử lý rollover tháng trước (đã sửa lỗi tháng 1) → nối CSV → điền công thức R, S, Y (đã sửa Y(i-1)-N(i)) → tính toán lại → đọc outBalanceBS → Save giữ nguyên định dạng .xlsb & đóng Excel.
+ * Trên Cloud Flow (thay cho Bước 3.5 & 4.2):
+   * Tìm file .xlsb bằng Find_BS_File (@contains(..., outputs('stBankAccountNumber'))).
+   * Gọi action Power Automate for desktop – Run a flow built with Power Automate for desktop (Run mode: Unattended hoặc Attended), truyền các tham số trên.
+   * Sang Bước 5.2, lấy trực tiếp outputs('Run_PAD_Update_XLSB')?['body/outBalanceBS'] đưa vào varReconcileResults để đối soát với varBalancePDF và gửi Summary Email như cũ.
+Cách 2B — Dùng Connector bên thứ 3 trên Cloud (Khi không có máy chạy PAD)
+Nếu môi trường cấm chạy PAD nhưng vẫn bắt buộc giữ .xlsb, bạn phải quay lại dùng thư mục đệm /00_Working_Output:
+ * SharePoint – Get file content đọc file .xlsb gốc.
+ * Gọi action convert của connector bên thứ 3 (VD: Cloudmersive – Convert Excel XLSB to XLSX hoặc Encodian – Convert Excel) để đổi sang binary .xlsx.
+ * SharePoint – Create file lưu bản tạm .xlsx vào /00_Working_Output → Delay 5 seconds → chạy Run_BS_OfficeScript (ProcessBankStatement_Full).
+ * SharePoint – Get file content đọc lại file .xlsx đã cập nhật → gọi connector convert ngược XLSX to XLSB → SharePoint – Create file (ghi đè đúng tên file .xlsb gốc tại /Bank_Statement_Root/<Company>/) → SharePoint – Delete file xóa bản tạm .xlsx.
+Hiện tại bên phía nghiệp vụ/khách hàng có cho phép chuyển đổi 1 lần các file .xlsb lịch sử sang .xlsx (Phương án 1) hay bắt buộc phải giữ nguyên đuôi .xlsb (Phương án 2A/2B) để mình hỗ trợ code tiếp đúng theo hướng chốt?
