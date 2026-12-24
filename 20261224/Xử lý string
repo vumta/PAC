@@ -1,0 +1,25 @@
+Với 3 mẫu dữ liệu thực tế từ AI Builder, chuỗi số dư đang dính thêm dấu ngoặc Nhật 【】, ký tự xuống dòng \n, khoảng trắng sau dấu phẩy (kể cả khoảng trắng full-width 　 trong tiếng Nhật), dấu nháy kép " và có cả số âm - cần giữ nguyên.
+Mẹo gọn nhất là dùng last(split(..., '】')) để cắt bỏ toàn bộ phần nhãn 【残 高】 ở phía trước (kể cả trường hợp OCR nhận nhầm ký tự trong ngoặc), sau đó xóa các ký tự thừa còn lại rồi ép sang float.
+Cách 1: Dán trực tiếp vào Increment variable (varBalancePDF) ở Bước 3.4
+Nếu bạn muốn giữ nguyên Bước 2.3 và chỉ sửa ở Bước 3.4 (không thêm action mới), dán nguyên công thức sau vào tab fx (Expression) của Increment variable:
+float(replace(replace(replace(replace(replace(replace(replace(replace(replace(last(split(coalesce(item()?['BalanceRaw'], '0'), '】')), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), ',', ''), '"', ''), '¥', ''), '￥', ''), '－', '-'))
+
+Lưu ý:
+ * decodeUriComponent('%0D') và decodeUriComponent('%0A') xóa \r và \n.
+ * decodeUriComponent('%E3%80%80') xóa khoảng trắng toàn chiều rộng (full-width space) hay gặp trong PDF tiếng Nhật.
+ * replace(..., '－', '-') chuẩn hóa dấu trừ full-width (nếu có) về dấu - chuẩn để hàm float() hiểu được số âm.
+Cách 2 (Khuyên dùng — 0 action phát sinh & chống lỗi float(''))
+Làm sạch ngay tại cột BalanceRaw trong action Select (Map_AI_Rows) ở Bước 2.3 để varPdfExtractedData lưu sẵn số sạch, đồng thời tự động loại bỏ các dòng AI chỉ đọc được chữ 【残 高】 mà không có số:
+ * Ở Bước 2.3 (Select → Map_AI_Rows), sửa ô Value của key BalanceRaw (fx):
+   replace(replace(replace(replace(replace(replace(replace(replace(replace(last(split(string(coalesce(outputs('AI_Entries')[item()]?['PDF_INDICATOR_BALANCE']?['value'], outputs('AI_Entries')[item()]?['PDF_INDICATOR_BALANCE']?['text'], '')), '】')), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), ',', ''), '"', ''), '¥', ''), '￥', ''), '－', '-')
+
+ * Ở Bước 3.4 (Increment variable → varBalancePDF), chỉ cần 1 dòng cực gọn có kiểm tra isFloat chống crash:
+   if(isFloat(coalesce(item()?['BalanceRaw'], '')), float(item()?['BalanceRaw']), 0)
+
+Kết quả kiểm tra trên 3 mẫu thực tế của bạn
+| Dữ liệu gốc AI Builder trả về | Sau khi tách 】 & làm sạch | Giá trị float cộng vào varBalancePDF |
+|---|---|---|
+| "【残 高】\n4, 932, 835" | "4932835" | 4932835 |
+| 【残 高】 -31, 849, 201" | "-31849201" | -31849201 |
+| "【残 高】 150, 000, 000" | "150000000" | 150000000 |
+Nếu trong PDF có trường hợp số dư âm được viết bằng ký hiệu tam giác Nhật (▲ hoặc △) thay vì dấu -, bạn chỉ cần lồng thêm replace(..., '▲', '-') ngay cạnh replace(..., '－', '-') là xử lý được hết.
