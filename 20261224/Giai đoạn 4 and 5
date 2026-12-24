@@ -1,0 +1,140 @@
+Giai đoạn 4 và Bước 5.2 nằm bên trong Apply_to_each_BankID (ngay dưới Cond_BS_File_Exists của Bước 3.5); riêng Bước 5.3 và 5.4 đặt ngoài cả 2 vòng lặp (Apply_to_each_BankID và Apply_to_each_Company), ở cuối Scope_Try.
+(Vì Bước 3.5 đã chuyển sang thao tác trực tiếp trên file Bank Statement tại thư mục gốc /Bank_Statement_Root/<Company>/, Bước 5.1 Copy đè & Xóa file đệm /00_Working_Output được lược bỏ hoàn toàn.)
+Giai đoạn 4: Chuẩn bị dữ liệu & Chạy Office Script hợp nhất
+Bước 4.0 — Tạo & lưu Office Script trên Excel Online (Làm 1 lần duy nhất)
+ * Mở bất kỳ file .xlsx nào trên SharePoint / OneDrive bằng Excel Online → chọn tab Automate → New Script.
+ * Đổi tên script thành ProcessBankStatement_Full.
+ * Copy toàn bộ mã nguồn ProcessBankStatement_Full.ts (Chương 5.1 trong tài liệu) dán vào trình soạn thảo rồi bấm Save script.
+ * Nếu Flow chạy bằng Service Account hoặc dùng chung trong team: bấm nút ... trên Script → Move sang thư mục dùng chung trên SharePoint (hoặc bật Share), khi đó ở Bước 4.2 dùng action Run script from SharePoint library.
+Bước 4.1 — Chuyển các dòng CSV của Bank ID thành mảng 2 chiều
+Đặt ngay bên dưới Cond_BS_File_Exists (vẫn bên trong Apply_to_each_BankID):
+ * Thêm action Select (đổi tên: Format_Rows_2D).
+ * From (tab fx):
+   body('CSV_By_BankID')
+
+ * Map: Bấm biểu tượng chữ T ở góc phải để chuyển từ chế độ Key–Value sang chế độ Text, sau đó nhập ở tab fx:
+   split(item()?['RawLine'], ',')
+
+   (Trả về mảng 2 chiều chứa đầy đủ các cột của từng dòng giao dịch để truyền vào Office Script.)
+Bước 4.2 — Gọi Office Script ProcessBankStatement_Full
+Đặt ngay dưới Format_Rows_2D (vẫn bên trong Apply_to_each_BankID):
+ * Thêm action Excel Online (Business) – Run script (đổi tên: Run_BS_OfficeScript).
+ * Cấu hình các tham số kết nối & đầu vào:
+| Trường cấu hình | Giá trị nhập | Ghi chú |
+|---|---|---|
+| Location | Chọn SharePoint Site chứa Bank Statement | Trùng Site với Get_All_BS_Files ở Bước 3.1 |
+| Document Library | Documents | Tương ứng gốc /Shared Documents |
+| File (tab fx) | variables('varWorkingFileId') | Đường dẫn tương đối /Bank_Statement_Root/<Company>/<File>.xlsx lấy ở Bước 3.5 |
+| Script | ProcessBankStatement_Full | Chọn từ danh sách thả xuống |
+| runDateIso (tab fx) | variables('varRunDateIso') | Định dạng yyyy-MM-dd (VD: 2026-12-24) |
+| isNewFile (tab fx) | variables('varIsNewBSFile') | true nếu vừa tạo từ Template, false nếu file đã có |
+| csvRowsJson (tab fx) | string(body('Format_Rows_2D')) | Chuỗi JSON mảng 2 chiều các dòng CSV |
+| templateLayoutJson | (Để trống) | Chỉ điền variables('varTemplateLayoutJson') nếu dùng Cách 2 copy layout từ Template ngoài |
+| colIdxId / colIdxTranCat / colIdxRecorded / colIdxTransDate | (Để trống dùng mặc định 0, 2, 9, 10) | Chỉ điền lại nếu vị trí cột thực tế trên file Bank Statement khác mặc định |
+ * Bắt buộc cấu hình Retry Policy (chống lỗi 423 File Locked khi thao tác trực tiếp trên SharePoint):
+   * Bấm dấu ... trên Run_BS_OfficeScript → Settings → Retry Policy → chọn Fixed Interval, Count: 3, Interval: PT30S.
+> Lưu ý kiểm tra cột SAPKey1 (Cột R): Trước khi chạy thật trên dữ liệu Production, kiểm tra lại ký tự trong hàm SUBSTITUTE(K{i}," ","") ở hàm populateFormulas của script xem file VBA_P00XXX_01.txt gốc đang thay dấu cách " ", dấu "/" hay dấu "," để khớp 100%.
+> 
+Giai đoạn 5: Đối soát & Gửi Summary Email
+Bước 5.1 — Bỏ qua (Đã lược bỏ)
+Do Office Script ở Bước 4.2 đã mở, tạo sheet yyyy.MM (nếu thiếu), nối dữ liệu, tính công thức và tự lưu trực tiếp trên file gốc ở /Bank_Statement_Root/<Company>/, bạn không cần Copy file (Replace) và Delete file bản tạm nữa.
+Bước 5.2 — Ghi nhận kết quả đối soát của từng Bank ID
+Đặt ngay bên dưới Run_BS_OfficeScript (vẫn bên trong Apply_to_each_BankID):
+ * Thêm action Append to array variable (đổi tên: Append_Reconcile_Result).
+ * Name: varReconcileResults
+ * Value: Dán nguyên khối JSON sau (có coalesce(..., 0) chống lỗi nếu balanceBS trả về null và xử lý luôn trường hợp script báo ERROR):
+   {
+  "Date": "@{variables('varRunDateDisplay')}",
+  "FilenameBS": "@{variables('varFinalBSFileName')}",
+  "BalanceBS": @{coalesce(outputs('Run_BS_OfficeScript')?['body/result/balanceBS'], 0)},
+  "BalancePDF": @{coalesce(variables('varBalancePDF'), 0)},
+  "IsMatch": "@{if(equals(outputs('Run_BS_OfficeScript')?['body/result/status'], 'ERROR'), 'ERROR', if(equals(float(coalesce(outputs('Run_BS_OfficeScript')?['body/result/balanceBS'], 0)), float(coalesce(variables('varBalancePDF'), 0))), 'YES', 'NO'))}"
+}
+
+   (Đây mới là action Append to array variable thứ 2 trên toàn Flow, hoàn toàn an toàn dưới giới hạn 8 action.)
+(Tùy chọn bắt lỗi file BS riêng lẻ: nếu muốn ghi tên file vào varMissingBS khi status == 'ERROR' mà không thêm Append to array hay Condition, bạn có thể thêm 1 Compose Merge_Missing_BS dùng union(variables('varMissingBS'), if(equals(outputs('Run_BS_OfficeScript')?['body/result/status'], 'ERROR'), createArray(variables('varFinalBSFileName')), json('[]'))) rồi Set variable varMissingBS = outputs('Merge_Missing_BS').)
+Bước 5.3 — Dựng bảng HTML kết quả & Danh sách Missing Files
+Vị trí đặt: Thu gọn toàn bộ vòng lặp Apply_to_each_Company, rồi thêm lần lượt 5 action ngay bên dưới Apply_to_each_Company (tức là nằm ngoài cả 2 vòng lặp, ở phần cuối bên trong Scope_Try):
+ * Action 1: Select (đổi tên: Build_HTML_Rows)
+   * From (tab fx): (bọc if để không lỗi nếu hôm đó 0 tài khoản nào được xử lý)
+     if(greater(length(variables('varReconcileResults')), 0), range(0, length(variables('varReconcileResults'))), json('[]'))
+
+   * Map: Bấm biểu tượng chữ T (chế độ Text), nhập ở tab fx:
+     concat('<tr><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', variables('varReconcileResults')[item()]?['Date'], '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', variables('varReconcileResults')[item()]?['FilenameBS'], '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', formatNumber(variables('varReconcileResults')[item()]?['BalanceBS'], 'N0'), '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', formatNumber(variables('varReconcileResults')[item()]?['BalancePDF'], 'N0'), '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', variables('varReconcileResults')[item()]?['IsMatch'], '</td></tr>')
+
+ * Action 2: Compose (đổi tên: Html_Table_Body)
+   * Inputs (tab fx):
+     join(body('Build_HTML_Rows'), '')
+
+ * Action 3: Compose (đổi tên: All_Missing_Files)
+   * Inputs (tab fx): Gom và loại trùng cả 3 mảng file thiếu:
+     union(variables('varMissingCSV'), variables('varMissingPDF'), variables('varMissingBS'))
+
+ * Action 4: Select (đổi tên: Build_Missing_Li)
+   * From (tab fx): outputs('All_Missing_Files')
+   * Map: Bấm biểu tượng chữ T (chế độ Text), nhập ở tab fx:
+     concat('<li>', item(), '</li>')
+
+ * Action 5: Compose (đổi tên: Html_Missing_Files)
+   * Inputs (tab fx):
+     if(greater(length(outputs('All_Missing_Files')), 0), concat('<ul>', join(body('Build_Missing_Li'), ''), '</ul>'), 'There is no missing file for today''s process')
+
+   (Lưu ý cặp 2 dấu nháy đơn '' trong today''s để escape ký tự nháy đơn trong chuỗi Power Automate.)
+Bước 5.4 — Gửi Summary Email (Office 365 Outlook – Send an email (V2))
+Đặt ngay dưới Html_Missing_Files (vẫn ở cuối Scope_Try):
+ * Thêm action Office 365 Outlook – Send an email (V2) (đổi tên: Send_Summary_Email).
+ * Điền To (EMAIL_SUCCESS_TO), CC (EMAIL_SUCCESS_CC), BCC (EMAIL_SUCCESS_BCC) và Subject (EMAIL_SUCCESS_SUBJECT).
+ * Tại ô Body, bấm biểu tượng </> (Code View) ở thanh công cụ rồi dán template HTML (nếu bạn có sẵn file template HTML từ UiPath thì dán template đó và thay [FINDINGS] bằng @{outputs('Html_Table_Body')}, [errorMessage] bằng @{outputs('Html_Missing_Files')}; hoặc dùng sẵn mẫu chuẩn dưới đây):
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #222; }
+    table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+    th { background-color: #1B365D; color: #FFFFFF; padding: 8px; border: 1px solid #CBD5E1; text-align: left; }
+    td { padding: 7px 8px; border: 1px solid #CBD5E1; }
+    .cl-odd { background-color: #FFFFFF; }
+    .cl-even { background-color: #F2F6FA; }
+  </style>
+</head>
+<body>
+  <p>Hi Team,</p>
+  <p>Daily Bank Statement Update process has completed for <b>@{variables('varRunDateDisplay')}</b>.</p>
+
+  <h4>1. Reconciliation Summary</h4>
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th>Bank Statement File</th>
+        <th>Balance (BS)</th>
+        <th>Balance (PDF)</th>
+        <th>Match</th>
+      </tr>
+    </thead>
+    <tbody>
+      @{outputs('Html_Table_Body')}
+    </tbody>
+  </table>
+
+  <h4>2. Missing Files</h4>
+  <div>@{outputs('Html_Missing_Files')}</div>
+
+  <p>Best regards,<br/>RPA Cloud Automation</p>
+</body>
+</html>
+
+Bước 5.5 — Hoàn thiện Scope_Catch (Bắt System Exception ở cấp Root)
+Đặt ngay dưới Scope_Try (ngoài cùng) để thay thế cơ chế gửi email SE kèm Screenshot của UiPath:
+ * Bấm ... trên Scope_Catch → Settings / Configure run after → chỉ tick chọn Has failed và Has timed out sau Scope_Try.
+ * Bên trong Scope_Catch, thêm lần lượt 3 action:
+   * Compose (Flow_Run_Url) — Tạo đường dẫn bấm thẳng vào lần chạy bị lỗi trên Power Automate:
+     concat('https://make.powerautomate.com/environments/', workflow()?['tags']?['environmentName'], '/flows/', workflow()?['name'], '/runs/', workflow()?['run']?['name'])
+
+   * Office 365 Outlook – Send an email (V2) (Send_Exception_Email): Gửi đến EMAIL_EXCEPTION_TO, gắn link @{outputs('Flow_Run_Url')} và chi tiết lỗi @{string(result('Scope_Try'))} vào Body.
+   * Terminate: Status = Failed, Code = 500, Message = Daily Bank Statement Update failed. Check Exception Email.
+3 điểm dễ vướng nhất khi test Giai đoạn 4 & 5
+ * Lỗi 404 Item not found ở Bước 4.2 (Run_BS_OfficeScript): Mở Run History kiểm tra giá trị varWorkingFileId ở Bước 3.5. Giá trị đúng phải bắt đầu bằng /Bank_Statement_Root/... (đã cắt bỏ /Shared Documents); nếu còn dính /Shared Documents/... hoặc thiếu dấu / ở đầu, Excel Online sẽ không tìm thấy file.
+ * Lỗi outputs('Run_BS_OfficeScript')?['body/result/balanceBS'] bị null: Mở Show raw outputs của Run_BS_OfficeScript kiểm tra nhánh body/result/status — nếu trả về "ERROR", đọc ngay trường body/result/message để biết lỗi phát sinh ở dòng nào trong TypeScript (thường do file là .xlsb thay vì .xlsx hoặc sai index cột).
+ * Email mất CSS bảng trên Outlook Desktop: Nếu công ty bạn dùng Outlook Classic có bộ lọc <style> khắt khe làm mất màu nền .cl-odd / .cl-even, bạn có thể đổi thẳng trong Build_HTML_Rows từ class="cl-even" sang style="background-color:#F2F6FA;border:1px solid #CBD5E1;padding:6px;" để hiển thị chuẩn trên mọi trình duyệt mail.
+Bạn có muốn mình kiểm tra giúp phần HTML Email gốc của UiPath (nếu bạn có sẵn file template) hoặc rà soát lại toàn bộ cấu trúc test case trước khi chạy thử End-to-End không?
