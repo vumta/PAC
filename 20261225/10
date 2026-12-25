@@ -1,0 +1,19 @@
+Tin tốt là Run script from SharePoint library đã gọi và chạy được vào bên trong ProcessBankStatement_Full.ts rồi (đã qua hẳn 2 lỗi Workbook và Script identifier trước đó).
+Lỗi Unexpected token '\', "[[\"6500\",\"... is not valid JSON xảy ra do tham số csvRowsJson truyền sang Office Script bị escape dấu ngoặc kép 2 lần — chuỗi thực tế mà script nhận được đang là [[\"6500\",\"... (dính ký tự \ thật ngay trước dấu ") thay vì [["6500","..., nên lệnh JSON.parse(csvRowsJson) trong script bị lỗi.
+Nguyên nhân
+Bạn đang dùng hàm replace(..., '"', '\"') (hoặc dán khối JSON có escape tay) vào nơi mà Power Automate đã tự động escape sẵn, dẫn đến " bị biến thành \" thêm một lần nữa.
+(Kiểm tra nhanh trong Show raw inputs của Run_BS_OfficeScript: nếu thấy "csvRowsJson": "[[\\\"6500\\\"..." có 3 dấu gạch chéo \\\" thì chắc chắn bị double-escape; chuẩn chỉ có 1 dấu \" là "[[\"6500\"...".)
+Cách sửa dứt điểm trên Power Automate
+Chọn đúng 1 trong 2 tình huống giao diện hiện tại của action Run_BS_OfficeScript:
+Trường hợp 1: Action đã tách riêng từng ô tham số (runDateIso, isNewFile, csvRowsJson...)
+Tại ô csvRowsJson, xóa bỏ toàn bộ đoạn replace(...) và chỉ nhập đúng 1 hàm qua tab fx (Expression):
+string(body('Format_Rows_2D'))
+
+Trường hợp 2: Action chỉ có duy nhất 1 ô chung Script Parameters
+Không dán khối JSON chứa replace(..., '\"') trực tiếp vào ô Script Parameters nữa. Thay bằng 2 bước sau để Power Automate tự đóng gói JSON chuẩn 1 lần duy nhất:
+ * Ngay phía trên Run_BS_OfficeScript, thêm 1 action Compose (đặt tên: Script_Params_Json) → nhập ở tab fx (Expression):
+   setProperty(setProperty(setProperty(json('{}'), 'runDateIso', variables('varRunDateIso')), 'isNewFile', variables('varIsNewBSFile')), 'csvRowsJson', string(body('Format_Rows_2D')))
+
+ * Ở action Run_BS_OfficeScript, ô Script Parameters chọn Dynamic Content Outputs của Script_Params_Json (hoặc fx: outputs('Script_Params_Json')).
+Kiểm tra kết quả sau khi sửa
+Chạy lại Test và xem Outputs của Run_BS_OfficeScript: status sẽ chuyển sang "SUCCESS" (hoặc "SKIPPED_DUPLICATE" nếu ngày đó đã chạy trước rồi) kèm số dư thật tại balanceBS. Nếu status vẫn báo lỗi khác, dán nguyên JSON trả về lên để mình xử lý tiếp nhé.
