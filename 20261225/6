@@ -1,0 +1,42 @@
+1. Sửa trực tiếp trong action Format_Rows_2D (Đúng theo mẫu bạn đưa)
+Mở action Select (Format_Rows_2D):
+ * From (fx): body('CSV_By_BankID')
+ * Map: Giữ chế độ Text (nút T), bấm tab fx (Expression) và dán:
+split(replace(replace(trim(coalesce(item()?['RawLine'], '')), '\', ''), '"', ''), ',')
+
+(Lưu ý: Khi nhập qua tab fx thì không gõ dấu @ ở đầu; trong JSON Run History, dấu \" thực chất chỉ là cách JSON hiển thị dấu ngoặc kép " chứ không có ký tự \ thật trong chuỗi — giữ thêm replace(..., '\', '') vẫn chạy bình thường, chỉ trừ trường hợp nội dung diễn giải có chứa dấu \ thật cần giữ lại.)
+Output thu được từ dữ liệu mẫu của bạn:
+
+
+2. Bổ sung 2 chỗ trong ProcessBankStatement_Full.ts để khớp 100% với dữ liệu mẫu này
+Nhìn vào dòng CSV thật bạn vừa gửi, có 2 điểm nếu không xử lý thêm trong Office Script (Bước 4.2) sẽ gây lỗi hoặc sai lệch dữ liệu:
+ * Cột 14 đang có khoảng trắng thừa ("ﾌﾘｺﾐ                                            "): Biểu thức trim() ở Format_Rows_2D chỉ cắt khoảng trắng ở đầu/cuối cả dòng, không cắt được bên trong từng ô. Bạn chỉ cần thêm .trim() cho từng phần tử khi parse rawCsvRows trong Office Script:
+   const csvRows = rawCsvRows.map(row => {
+  const r = row.map(cell => typeof cell === "string" ? cell.trim() : cell);
+  // Chuyển cột số tiền (Cột N = index 13) về kiểu Number để công thức cột Y tính chính xác
+  if (r[13] !== undefined && r[13] !== "" && !isNaN(Number(r[13]))) {
+    r[13] = Number(r[13]);
+  }
+  if (r[colIdxRecorded] !== undefined && String(r[colIdxRecorded]).trim() !== "") {
+    const dtRec = tryParseJapaneseDate(r[colIdxRecorded], runDate);
+    if (dtRec) r[colIdxRecorded] = formatUsDate(dtRec);
+  }
+  if (r[colIdxTransDate] !== undefined && String(r[colIdxTransDate]).trim() !== "") {
+    const dtTr = tryParseJapaneseDate(r[colIdxTransDate], runDate);
+    if (dtTr) r[colIdxTransDate] = formatUsDate(dtTr);
+  }
+  return r;
+});
+
+ * Định dạng ngày "12月 2日" (không có năm yyyy年 và có dấu cách sau 月): Hàm tryParseJapaneseDate trong tài liệu thiết kế hiện mới bắt dạng có đủ năm (\d{4})年(\d{1,2})月(\d{1,2})日, nên gặp "12月 2日" sẽ trả về null. Bạn thêm đoạn regex sau ngay bên dưới jpMatch trong hàm tryParseJapaneseDate:
+   // Hỗ trợ ngày Nhật không có năm & có khoảng trắng (VD: "12月 2日", "12月2日")
+const jpNoYear = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+if (jpNoYear) {
+  const m = Number(jpNoYear[1]);
+  const d = Number(jpNoYear[2]);
+  let y = refDate.getFullYear();
+  if (refDate.getMonth() === 0 && m === 12) y -= 1; // Vắt sổ tháng 1 gặp tháng 12 năm trước
+  return new Date(y, m - 1, d);
+}
+
+(Ghi chú thêm: Nếu trong dữ liệu CSV thực tế có cột nào chứa dấu phẩy , nằm bên trong ngoặc kép — ví dụ "ABC, LTD" — thì bỏ " trước khi split(',') sẽ làm tách dư cột. Khi đó thay vì split ở Power Automate, chỉ cần truyền thẳng mảng RawLine sang Office Script để tách bằng CSV parser chuẩn.)
