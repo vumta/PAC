@@ -1,0 +1,28 @@
+Lỗi Filter array trả về rỗng dù có file chứa số tài khoản thường đến từ 1 trong 4 nguyên nhân dưới đây. Bạn kiểm tra nhanh trên Run History của lần chạy vừa rồi để khoanh vùng đúng chỗ:
+1. Kiểm tra nhanh 4 nguyên nhân trên Run History
+ * stBankAccountNumber dính ký tự ẩn hoặc ngoặc kép " (Hay gặp nhất): Mở Outputs của stBankAccountNumber (Bước 3.3). Nếu giá trị đang là "0123456" (dính dấu " của CSV), có dấu cách hoặc dấu - khác với tên file thì contains() sẽ trả về false.
+ * Lệch số 0 ở đầu giữa CSV và tên file: Ví dụ CSV cột 7 lưu đủ 10 số 0001234567 (hoặc 0123456), nhưng tên file trên SharePoint chỉ ghi 7 số cuối 1234567 (hoặc bỏ số 0 đầu thành 123456).
+ * Get_All_BS_Files chưa lấy được file đó vào mảng From: Mở Inputs → From của action Find_BS_File (bấm Show raw inputs), nhấn Ctrl+F tìm tên file đó:
+   * Nếu không thấy file trong From: do Get_All_BS_Files mặc định chỉ trả về tối đa 100 file (nếu chưa tăng Top Count / bật Pagination), hoặc file nằm trong thư mục con mà mục Include Nested Items đang để No, hoặc sai đường dẫn Limit Entries to Folder.
+ * Sai tên key {FilenameWithExtension}: Nếu trước đó bạn có dùng Select rút gọn mảng Get_All_BS_Files và đổi tên trường thành Name, thì item()?['{FilenameWithExtension}'] sẽ trả về rỗng.
+2. Code sửa cho 2 action Filter array (gộp 1 dòng)
+Trường hợp A — Sửa lỗi dính ngoặc kép ", khoảng trắng, dấu -, ký tự xuống dòng và hoa/thường
+Dán trực tiếp vào Edit in advanced mode (giữ nguyên From = coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]'))):
+ * Tìm file .xlsx (Find_BS_File_XLSX):
+@and(not(equals(trim(coalesce(outputs('stBankAccountNumber'), '')), '')), contains(toLower(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', '')), toLower(replace(replace(replace(replace(replace(coalesce(outputs('stBankAccountNumber'), ''), '"', ''), ' ', ''), '-', ''), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''))), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+ * Tìm file .xlsb (Find_BS_File_XLSB):
+@and(not(equals(trim(coalesce(outputs('stBankAccountNumber'), '')), '')), contains(toLower(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', '')), toLower(replace(replace(replace(replace(replace(coalesce(outputs('stBankAccountNumber'), ''), '"', ''), ' ', ''), '-', ''), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''))), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsb'))
+
+Trường hợp B — Nếu CSV có thêm số 0 đầu so với tên file (VD: CSV là 0001234567, tên file chỉ ghi 1234567)
+Đổi outputs('stBankAccountNumber') trong 2 dòng trên thành outputs('stAccLast7'):
+ * .xlsx:
+@and(not(equals(trim(coalesce(outputs('stAccLast7'), '')), '')), contains(toLower(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', '')), toLower(replace(replace(replace(replace(replace(coalesce(outputs('stAccLast7'), ''), '"', ''), ' ', ''), '-', ''), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''))), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+ * .xlsb:
+@and(not(equals(trim(coalesce(outputs('stAccLast7'), '')), '')), contains(toLower(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', '')), toLower(replace(replace(replace(replace(replace(coalesce(outputs('stAccLast7'), ''), '"', ''), ' ', ''), '-', ''), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''))), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsb'))
+
+3. Kiểm tra thêm tại Get_All_BS_Files (nếu From không có file đó)
+ * Vào Settings (...) của Get_All_BS_Files → bật Pagination → đặt Threshold = 1000 (hoặc điền Top Count = 500).
+ * Nếu file Bank Statement nằm sâu trong thư mục con của từng công ty, đặt Include Nested Items = Yes.
+Nếu đã dán lại mà vẫn ra [], bạn copy giúp mình giá trị thực tế của stBankAccountNumber và 1 tên file mẫu trong Outputs của Get_All_BS_Files để mình bắt chính xác chỗ lệch nhé.
