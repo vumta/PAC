@@ -1,0 +1,38 @@
+Trong action Run script from SharePoint library, ô Script Parameters nhận vào một JSON Object có tên key trùng khớp tuyệt đối (phân biệt hoa/thường) với các tham số trong hàm main() của ProcessBankStatement_Full.ts (không đưa tham số đầu tiên workbook vào).
+Vì tham số csvRowsJson chứa chuỗi JSON có rất nhiều dấu ngoặc kép ", nếu viết tay "csvRowsJson": "@{string(body('Format_Rows_2D'))}" sẽ bị vỡ cú pháp JSON. Bạn dùng 1 trong 2 cách dưới đây:
+Cách 1 (Khuyên dùng): Dùng biểu thức setProperty qua tab fx
+Power Automate sẽ tự đóng gói thành JSON Object chuẩn và tự động escape toàn bộ dấu ", \ hay ký tự tiếng Nhật bên trong csvRowsJson.
+Bấm vào ô Script Parameters → chuyển sang tab fx (Expression) và dán nguyên dòng sau:
+ * Bản gọn (chỉ truyền 3 tham số bắt buộc — các tham số còn lại tự lấy giá trị mặc định trong script):
+setProperty(setProperty(setProperty(json('{}'), 'runDateIso', variables('varRunDateIso')), 'isNewFile', variables('varIsNewBSFile')), 'csvRowsJson', string(body('Format_Rows_2D')))
+
+ * Bản có thêm templateLayoutJson (nếu dùng Cách 2 copy layout từ Template ngoài):
+setProperty(setProperty(setProperty(setProperty(json('{}'), 'runDateIso', variables('varRunDateIso')), 'isNewFile', variables('varIsNewBSFile')), 'csvRowsJson', string(body('Format_Rows_2D'))), 'templateLayoutJson', variables('varTemplateLayoutJson'))
+
+(Nếu giao diện ô Script Parameters không cho nhập trực tiếp fx, tạo 1 action Compose tên Script_Params_Json đặt ngay phía trên, dán biểu thức trên vào tab fx của Compose, rồi chọn Dynamic Content Outputs của Script_Params_Json điền vào Script Parameters.)
+Cách 2: Viết trực tiếp khối JSON vào ô Script Parameters
+Nếu bạn muốn nhập thẳng dạng JSON để dễ nhìn từng trường, bắt buộc phải escape dấu \ và " cho csvRowsJson và không bọc nháy kép quanh biến boolean isNewFile:
+{
+  "runDateIso": "@{variables('varRunDateIso')}",
+  "isNewFile": @{variables('varIsNewBSFile')},
+  "csvRowsJson": "@{replace(replace(string(body('Format_Rows_2D')), '\', '\\'), '"', '\"')}",
+  "templateLayoutJson": ""
+}
+
+(Nếu cần ghi đè thêm các chỉ số cột, thêm tiếp vào trong khối JSON ở trên, không bọc nháy kép quanh số nguyên, VD: "colIdxId": 0, "colIdxTranCat": 2, "colIdxRecorded": 9, "colIdxTransDate": 10, "colIdxDebitCredit": 11, "colIdxAmount": 13.)
+Bảng đối chiếu toàn bộ tham số của ProcessBankStatement_Full.ts
+| Tên Key trong Script Parameters | Kiểu dữ liệu | Bắt buộc / Mặc định | Giá trị truyền từ Flow |
+|---|---|---|---|
+| runDateIso | string | Bắt buộc | variables('varRunDateIso') (dạng yyyy-MM-dd) |
+| isNewFile | boolean | Bắt buộc | variables('varIsNewBSFile') (true / false) |
+| csvRowsJson | string | Bắt buộc | string(body('Format_Rows_2D')) |
+| templateLayoutJson | string | Mặc định "" | Để trống hoặc variables('varTemplateLayoutJson') |
+| colIdxId | number | Mặc định 0 | Không cần truyền nếu cột A là ID |
+| colIdxTranCat | number | Mặc định 2 | Không cần truyền nếu cột C là Tran Category |
+| colIdxRecorded | number | Mặc định 9 | Không cần truyền nếu cột J là Recorded Date |
+| colIdxTransDate | number | Mặc định 10 | Không cần truyền nếu cột K là Transaction Date |
+| colIdxDebitCredit | number | Mặc định 11 | Không cần truyền nếu cột L là Debit/Credit (1/4) |
+| colIdxAmount | number | Mặc định 13 | Không cần truyền nếu cột N là Số tiền |
+2 lưu ý nhanh khi chạy Run script from SharePoint library
+ * Định dạng file script trên SharePoint phải là .osts: Action này chỉ chạy file Office Script đuôi .osts (tạo trong Excel Online → Automate → New Script, dán code từ file .ts, lưu lại rồi bấm ... → Move sang thư mục SharePoint), không chạy trực tiếp file .ts upload thủ công lên SharePoint.
+ * Trường hợp Power Automate tự bung ra từng ô riêng: Nếu sau khi chọn file .osts xong mà giao diện không hiện 1 ô Script Parameters chung mà tự tách ra từng ô runDateIso, isNewFile, csvRowsJson..., bạn chỉ cần nhập trực tiếp ở tab fx lần lượt là variables('varRunDateIso'), variables('varIsNewBSFile'), string(body('Format_Rows_2D')) (không cần setProperty hay replace).
