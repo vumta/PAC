@@ -1,0 +1,29 @@
+Lỗi xảy ra vì AI Builder đọc nhầm 【残 高】 thành "(残 高" (mất dấu 】), nên last(split(..., '】')) không cắt được nhãn đi — sau chuỗi replace vẫn còn chữ "(残高1000000", khiến hàm float() báo lỗi InvalidTemplate.
+Do dữ liệu OCR (nhất là các dòng Confidence thấp ~0.42) rất dễ mất ngoặc hoặc đọc sai chữ Kanji thành ký tự lạ, bạn nên xử lý bằng Cách 1 (khuyên dùng — lọc chỉ giữ lại đúng ký tự số) thay vì chạy theo replace từng ký tự rác.
+Cách 1 (Triệt để 100% — Chống mọi lỗi OCR & không bao giờ crash Flow)
+Bên trong vòng lặp Loop_Sum_PDF_Balance, thêm 1 action Filter array ngay phía trên Increment variable (không làm tăng cấp lồng nhau):
+ * Action 1: Filter array (đổi tên: Keep_Numeric_Chars)
+   * From (tab fx): Cắt phần trước 】/高 (nếu có), chuẩn hóa dấu âm, rồi tách chuỗi thành mảng từng ký tự bằng chunk(..., 1):
+     chunk(concat(replace(replace(replace(last(split(last(split(coalesce(item()?['BalanceRaw'], '0'), '】')), '高')), '－', '-'), '▲', '-'), '△', '-'), ' '), 1)
+
+   * Condition (Edit in advanced mode): Chỉ giữ lại đúng chữ số 0–9, dấu trừ - và dấu chấm .:
+     @contains('0123456789-.', item())
+
+ * Action 2: Increment variable (varBalancePDF)
+   * Value (tab fx): Ghép lại thành chuỗi số sạch và kiểm tra isFloat trước khi cộng (tránh lỗi nếu ô trống hoàn toàn):
+     if(isFloat(join(body('Keep_Numeric_Chars'), '')), float(join(body('Keep_Numeric_Chars'), '')), 0)
+
+Cách 2 (Sửa nhanh bằng replace — Không thêm Filter array)
+Nếu bạn muốn sửa nhanh bằng chuỗi replace, chỉ cần cắt thêm theo chữ 高 và xóa thêm các dấu ngoặc ()[]（） cùng chữ 円:
+ * Dán trực tiếp vào Increment variable (fx):
+float(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(last(split(last(split(coalesce(item()?['BalanceRaw'], '0'), '】')), '高')), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), ',', ''), '"', ''), '¥', ''), '￥', ''), '円', ''), '(', ''), ')', ''), '（', ''), '）', ''), '[', ''), ']', ''), '－', '-'), '▲', '-'))
+
+(Lưu ý: Cách 2 vẫn sẽ lỗi InvalidTemplate nếu lần sau OCR đọc sai luôn cả chữ 高 hoặc trả về chuỗi không có số. Do đó Cách 1 an toàn hơn hẳn cho chạy Production.)
+Kiểm tra kết quả Cách 1 trên các mẫu OCR thực tế
+| Dữ liệu BalanceRaw từ AI Builder | Chuỗi sau Keep_Numeric_Chars + join | Giá trị cộng vào varBalancePDF |
+|---|---|---|
+| "(残 高\n1, 000,000" | "1000000" | 1000000 |
+| "【残 高】\n4, 932, 835" | "4932835" | 4932835 |
+| 【残 高】 -31, 849, 201" | "-31849201" | -31849201 |
+| "(幾 商\n▲2, 500, 000円" (OCR sai cả Kanji) | "-2500000" | -2500000 |
+| "【残 高】" (không có số) | "" | 0 (không crash) |
