@@ -1,0 +1,69 @@
+Rà soát lại mã nguồn UiPath gốc, nhận định của bạn hoàn toàn chính xác: UiPath chỉ tải file về local vì giới hạn chạy trên máy cục bộ, chứ về mặt nghiệp vụ thì file Bank Statement đã tồn tại sẽ được mở sửa trực tiếp để thêm sheet yyyy.MM và nối dữ liệu, tuyệt đối không tạo file mới và không cần copy sang thư mục tạm /00_Working_Output.
+1. Rà soát Business Logic chuẩn (Sửa trực tiếp trên SharePoint)
+| Tình huống | Nghiệp vụ chuẩn (UiPath gốc) | Xử lý mới trên Power Automate Cloud |
+|---|---|---|
+| File Bank Statement ĐÃ tồn tại (Find_BS_File > 0) | Mở chính file hiện có → kiểm tra sheet yyyy.MM (nếu chưa có thì tạo thêm sheet mới sau sheet tháng trước) → xử lý rollover, nối CSV & tính công thức. | Không Copy file, không tạo bản tạm. Lấy trực tiếp đường dẫn file đang có trên /Bank_Statement_Root/<Company>/ → chạy Office Script trực tiếp trên file đó. |
+| File Bank Statement CHƯA tồn tại (Find_BS_File = 0) | Đặt tên file mới <Company>-<Account>-<SUBFIT>.xlsx, tạo file mới từ TemplateNonHSBC.xlsx và tạo sheet yyyy.MM. | Dùng SharePoint – Create file tạo file mới từ Get_Template_Content thẳng vào thư mục gốc /Bank_Statement_Root/<Company>/ → Delay 5 giây → chạy Office Script trực tiếp trên file vừa tạo. |
+| Upload / Publish (Bước 5.1) | Upload đè file từ ổ cứng local ngược lại SharePoint. | Bỏ hoàn toàn Bước 5.1 (không cần Copy đè ngược lại, không cần Delete bản tạm, không cần tạo thư mục /00_Working_Output) vì Office Script đã lưu trực tiếp trên file gốc. |
+2. Guide Step-by-Step cập nhật Bước 3.5
+Đặt ngay bên dưới Loop_Sum_PDF_Balance (bên trong Apply_to_each_BankID). Bạn xóa toàn bộ các action Copy_BS_To_Working cũ và cấu hình lại như sau:
+Action 1: Filter array (đổi tên: Find_BS_File)
+ * From (tab fx):
+   coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]'))
+
+ * Edit in advanced mode:
+   @contains(coalesce(item()?['{FilenameWithExtension}'], ''), outputs('stBankAccountNumber'))
+
+Action 2: Condition (đổi tên: Cond_BS_File_Exists)
+ * Ô bên trái (fx): length(body('Find_BS_File'))
+ * Phép so sánh: is greater than
+ * Ô bên phải: 0
+Nhánh If yes — File Bank Statement ĐÃ tồn tại (Không Copy, không Delay)
+Chỉ cần 3 action Set variable nối tiếp để lấy thông tin file gốc:
+ * Set variable (varIsNewBSFile):
+   * Value (fx): false
+ * Set variable (varFinalBSFileName):
+   * Value (fx):
+     first(body('Find_BS_File'))?['{FilenameWithExtension}']
+
+ * Set variable (varWorkingFileId): (Lưu đường dẫn tương đối trong Document Library để truyền thẳng vào Excel Online – Run script ở Bước 4.2)
+   * Value (fx):
+     replace(concat('/', first(body('Find_BS_File'))?['{FullPath}']), '/Shared Documents', '')
+
+   (Ví dụ: {FullPath} từ SharePoint là Shared Documents/Bank_Statement_Root/LTJ/LTJ-JPY-....xlsx → sau biểu thức này sẽ thành /Bank_Statement_Root/LTJ/LTJ-JPY-....xlsx, khớp đúng định dạng mà connector Excel Online yêu cầu.)
+Nhánh If no — File Bank Statement CHƯA tồn tại (Tạo mới từ Template thẳng vào thư mục Công ty)
+Thêm lần lượt 5 action:
+ * Set variable (varIsNewBSFile):
+   * Value (fx): true
+ * Set variable (varFinalBSFileName):
+   * Value (fx):
+     concat(outputs('stCompany'), '-', outputs('stBankAccountNumber'), '-', variables('varSubfit'), '.xlsx')
+
+ * SharePoint – Create file (đổi tên: Create_BS_From_Template):
+   * Site Address: Chọn SharePoint Site chứa Bank Statement.
+   * Folder Path (fx): (tạo thẳng vào thư mục công ty đích, không qua thư mục tạm)
+     concat('/Shared Documents/Bank_Statement_Root/', outputs('stCompany'))
+
+   * File Name (fx): variables('varFinalBSFileName')
+   * File Content (fx): outputs('Get_Template_Content')?['body'] (đã đọc 1 lần ở Bước 0.4).
+   * Settings (...) → Retry Policy: Fixed Interval, Count: 3, Interval: PT30S.
+ * Set variable (varWorkingFileId):
+   * Value (fx):
+     replace(outputs('Create_BS_From_Template')?['body/Path'], '/Shared Documents', '')
+
+   (Cho ra cùng định dạng /Bank_Statement_Root/<Company>/<TenFile>.xlsx giống hệt nhánh If yes.)
+ * Delay (chỉ đặt trong nhánh If no — không cần đặt ở ngoài):
+   * Count: 5
+   * Unit: Second
+   * Mục đích: Chỉ file mới tạo bằng Create file mới cần chờ SharePoint đồng bộ metadata trước khi Run script mở file.
+3. Cập nhật đồng bộ ở Giai đoạn 4 & Giai đoạn 5
+ * Bước 4.2 (Excel Online (Business) – Run script):
+   * Location: Chọn SharePoint Site chứa thư mục Bank Statement.
+   * Document Library: Chọn Documents (tương ứng gốc /Shared Documents; nếu thư viện của bạn đặt tên khác, đổi '/Shared Documents' ở 2 biểu thức Bước 3.5 cho khớp).
+   * File (fx): variables('varWorkingFileId')
+   * Script: ProcessBankStatement_Full — Khi isNewFile = false, script sẽ tự mở file gốc, kiểm tra xem sheet yyyy.MM đã có chưa; nếu chưa có thì tạo thêm sheet yyyy.MM ngay trong file đó (bằng Cách 1 nhân bản sheet tháng gần nhất hoặc Cách 2 dựng từ templateLayoutJson), điền dữ liệu, tính công thức và tự lưu lại trên SharePoint.
+   * Bắt buộc bật Retry Policy trên Run script: Vì thao tác trực tiếp trên file Production, hãy vào Settings → Retry Policy chọn Fixed Interval, Count: 3, Interval: PT30S để tự thử lại nếu gặp lỗi khóa file tạm thời (423 Locked).
+ * Bước 5.1 (Publish & Delete file tạm):
+   * Xóa bỏ hoàn toàn 2 action SharePoint – Copy file (Publish_BS_To_Source) và SharePoint – Delete file. Ngay sau Run_BS_OfficeScript, đi thẳng xuống Bước 5.2 (Append to array variable vào varReconcileResults).
+ * Ghi chú nhỏ về ProcessBankStatement_Full.ts khi file là file mới (isNewFile = true):
+   * Trong UiPath gốc, khi tạo file mới (posOfSubfit > 0), macro đổi tên sheet đầu tiên thành tháng trước (lastMonthSheet) rồi copy sheet yyyy.MM từ Template sang làm tháng hiện tại. Với file mới tạo từ TemplateNonHSBC.xlsx trên Cloud, hiện script đổi tên sheet mẫu yyyy.MM thành tháng hiện tại; nếu bạn có trường hợp tài khoản mới mở đúng ngày đầu tháng và có giao dịch vắt sổ tháng trước cần tách riêng 2 sheet (lastMonth + currentMonth), hãy báo mình để mình bổ sung 3 dòng nhân bản sheet tháng trước trong nhánh if (isNewFile) của script luôn nhé.
