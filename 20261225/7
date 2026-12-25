@@ -1,0 +1,30 @@
+Lỗi The workbook input format was invalid. Check the Workbook Parameters fields (logs: null) có nghĩa là Office Script chưa hề được chạy — connector Excel Online (Business) đã từ chối ngay ở bước xác định file Excel do sai định dạng tại 1 trong 3 ô Workbook Parameters: Location, Document Library hoặc File.
+1. Kiểm tra ngay nguyên nhân trong 10 giây bằng Show raw inputs
+Mở Run History tại lần chạy bị lỗi → bấm vào action Run_BS_OfficeScript → bấm Show raw inputs và đối chiếu 3 trường bên trong parameters:
+| Trường trong Show raw inputs | Định dạng HỢP LỆ | Định dạng GÂY LỖI này |
+|---|---|---|
+| source (Location) | Chọn từ dropdown (dạng sites/... hoặc groups/...) | Tự gõ tay link https://... hoặc truyền biến chuỗi |
+| drive (Document Library) | Chọn từ dropdown (dạng mã b!...) | Tự gõ tay chữ "Documents" hoặc "Shared Documents" |
+| file (File) | Đường dẫn tương đối bắt đầu bằng /, không chứa tên thư viện gốc (VD: /Bank_Statement_Root/LTJ/LTJ-123.xlsx), hoặc DriveItem ID dạng 01... | • Còn dính tiền tố thư viện gốc (VD: /Shared Documents/... hoặc /TenThuVienKhac/...)
+• Dính mã hóa URL của {Identifier} / body/Id (dạng %252fShared%2bDocuments...)
+• Thiếu dấu / đầu, bị rỗng "", có dấu //, hoặc truyền full URL https://...
+• File không phải .xlsx (VD: .xlsb) |
+2. Cách sửa triệt để theo 3 lỗi hay gặp nhất
+Lỗi 1 (Hay gặp nhất): varWorkingFileId vẫn còn dính tên Document Library hoặc thiếu /
+Nếu thư viện SharePoint của bạn không đặt tên nội bộ là Shared Documents (ví dụ là Documents, BankStatement, hoặc tên khác), lệnh replace(..., '/Shared Documents', '') trước đó sẽ không cắt được tiền tố thư viện, làm đường dẫn bị lặp tên thư viện.
+Sửa lại Set variable (varWorkingFileId) ở Bước 3.5 bằng biểu thức tự động cắt bỏ đúng segment thư viện đầu tiên (chạy chuẩn cho mọi tên Document Library):
+ * Nhánh If yes (file .xlsx đã có — lấy từ Find_BS_File_XLSX):
+   concat('/', join(skip(split(first(body('Find_BS_File_XLSX'))?['{FullPath}'], '/'), if(startsWith(first(body('Find_BS_File_XLSX'))?['{FullPath}'], '/'), 2, 1)), '/'))
+
+ * Nhánh If no (file mới tạo — lấy từ Create_BS_From_Template):
+   concat('/', join(skip(split(outputs('Create_BS_From_Template')?['body/Path'], '/'), if(startsWith(outputs('Create_BS_From_Template')?['body/Path'], '/'), 2, 1)), '/'))
+
+(Ví dụ: dù {FullPath} là Shared Documents/Bank_Statement_Root/LTJ/file.xlsx hay FinanceDocs/LTJ/file.xlsx, biểu thức đều trả về đúng /Bank_Statement_Root/LTJ/file.xlsx hoặc /LTJ/file.xlsx.)
+Lỗi 2: Location hoặc Document Library đang bị nhập thủ công / lệch Site
+ * Trong action Run_BS_OfficeScript, xóa sạch 2 ô Location và Document Library rồi chọn lại trực tiếp từ danh sách thả xuống (dropdown) đúng Site và đúng Document Library chứa file Bank Statement (tuyệt đối không dùng Enter custom value để gõ tên hiển thị).
+ * Nếu tên thư viện trên SharePoint đã chọn là Bank_Statement_Root (tức Bank_Statement_Root là một Document Library riêng chứ không phải thư mục con nằm trong Documents), đường dẫn file chỉ được bắt đầu từ /<Company>/<TenFile>.xlsx (biểu thức skip ở Lỗi 1 đã tự xử lý đúng trường hợp này).
+Lỗi 3: File mới tạo từ nhánh If no bị hỏng cấu trúc .xlsx
+Nếu lỗi chỉ xảy ra ở nhánh tạo mới (Create_BS_From_Template):
+ * Mở thử file vừa tạo trên SharePoint bằng trình duyệt xem Excel Online có mở được không.
+ * Nếu Excel Online báo file lỗi không mở được, kiểm tra lại ở Create_BS_From_Template ô File Content phải truyền đúng outputs('Get_Template_Content')?['body'] (kiểu binary nguyên bản từ SharePoint Get file content, không dùng $content hay string(...)).
+Bạn mở Show raw inputs của action Run_BS_OfficeScript bị lỗi rồi dán giúp mình 3 dòng source, drive, file (có thể che tên công ty/site) để mình chỉ chính xác ký tự đang bị sai nhé.
