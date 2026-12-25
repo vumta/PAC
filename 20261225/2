@@ -1,0 +1,34 @@
+Khi SourceTag đã là MAIN nhưng action Match_PDF_PM_Or_Main vẫn trả về mảng rỗng [], nguyên nhân nằm ở 1 trong 4 điểm lệch dữ liệu giữa varPdfExtractedData và stAccLast7.
+1. Chẩn đoán nhanh trong 30 giây trên Run History
+Mở lần chạy vừa test → so sánh trực tiếp 2 ô sau:
+ * Outputs của stAccLast7 (Bước 3.3).
+ * Inputs → From của Match_PDF_PM_Or_Main (Bước 3.4 — bấm Show raw inputs nếu dữ liệu dài).
+Đối chiếu nhanh 4 lỗi hay gặp nhất trên PDF sao kê ngân hàng Nhật:
+ * OCR chèn khoảng trắng hoặc dấu gạch ngang vào số tài khoản (Hay gặp nhất): Tương tự lỗi "4, 932, 835" ở số dư, AI Builder rất hay tách số tài khoản thành "当座 123 4567", dính khoảng trắng toàn chiều rộng 　, dấu - hoặc xuống dòng \n. Khi đó hàm contains("123 4567", "1234567") trả về false.
+ * Lệch tên key JSON giữa Bước 2.3 và Bước 3.4: Kiểm tra xem trong From của Match_PDF_PM_Or_Main, các trường đang mang tên IndicatorOne / IndicatorTwo, AccountText, hay giữ nguyên PDF_ACCOUNT_INDICATOR_ONE. Chỉ cần sai tên key, coalesce(..., '') sẽ trả về rỗng.
+ * Số tài khoản và BalanceRaw nằm ở 2 dòng khác nhau trong bảng AI: Nếu dòng chứa số tài khoản có BalanceRaw là "", còn dòng chứa BalanceRaw lại trống cột Indicator, vế lọc not(equals(trim(BalanceRaw), '')) sẽ loại bỏ cả hai dòng.
+ * stAccLast7 bị lệch cột hoặc dư số 0 ở đầu: Ví dụ CSV lưu 0123456 nhưng trên PDF chỉ in 123456, hoặc stAccLast7 đang dính dấu ngoặc kép " (như "1234567).
+2. Sửa biểu thức Match_PDF_PM_Or_Main chống lệch khoảng trắng & ký tự lạ
+Thay toàn bộ nội dung Edit in advanced mode của Match_PDF_PM_Or_Main bằng biểu thức chuẩn hóa dưới đây (tự xóa dấu cách thường, dấu cách tiếng Nhật 　, dấu -, \r, \n, " ở cả 2 vế và chuẩn hóa chữ hoa cho SourceTag):
+@and(
+  or(
+    equals(toUpper(trim(coalesce(item()?['SourceTag'], ''))), 'MAIN'),
+    equals(toUpper(trim(coalesce(item()?['SourceTag'], ''))), 'PM')
+  ),
+  not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')),
+  or(
+    contains(
+      replace(replace(replace(replace(replace(coalesce(item()?['IndicatorOne'], ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), '-', ''), decodeUriComponent('%0A'), ''), decodeUriComponent('%0D'), ''),
+      replace(replace(replace(coalesce(outputs('stAccLast7'), ''), ' ', ''), '-', ''), '"', '')
+    ),
+    contains(
+      replace(replace(replace(replace(replace(coalesce(item()?['IndicatorTwo'], ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), '-', ''), decodeUriComponent('%0A'), ''), decodeUriComponent('%0D'), ''),
+      replace(replace(replace(coalesce(outputs('stAccLast7'), ''), ' ', ''), '-', ''), '"', '')
+    )
+  )
+)
+
+Lưu ý khi dán:
+ * Nếu ở Bước 2.3 bạn đang đặt tên trường là AccountText (hoặc PDF_ACCOUNT_INDICATOR_ONE) thay vì IndicatorOne / IndicatorTwo, đổi đúng tên key trong đoạn item()?['...'] cho khớp với mục Inputs → From bạn vừa xem.
+ * Áp dụng cách làm sạch tương tự cho Match_PDF_AM (đổi điều kiện đầu thành equals(toUpper(trim(coalesce(item()?['SourceTag'], ''))), 'AM')).
+ * Xác nhận kết quả: Chạy lại Test → mở Outputs của Match_PDF_PM_Or_Main → kết quả phải trả về ít nhất 1 object có chứa BalanceRaw thay vì [].
