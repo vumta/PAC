@@ -1,3 +1,11 @@
+@and(or(equals(toUpper(trim(coalesce(item()?['SourceTag'], ''))), 'MAIN'), equals(toUpper(trim(coalesce(item()?['SourceTag'], ''))), 'PM')), not(equals(trim(coalesce(item()?['BalanceRaw'], '')), '')), or(contains(replace(replace(replace(replace(replace(coalesce(item()?['IndicatorOne'], ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), '-', ''), decodeUriComponent('%0A'), ''), decodeUriComponent('%0D'), ''), replace(replace(replace(coalesce(outputs('stAccLast7'), ''), ' ', ''), '-', ''), '"', '')), contains(replace(replace(replace(replace(replace(coalesce(item()?['IndicatorTwo'], ''), ' ', ''), decodeUriComponent('%E3%80%80'), ''), '-', ''), decodeUriComponent('%0A'), ''), decodeUriComponent('%0D'), ''), replace(replace(replace(coalesce(outputs('stAccLast7'), ''), ' ', ''), '-', ''), '"', ''))))
+
+
+
+
+
+
+
 Khi SourceTag đã là MAIN nhưng action Match_PDF_PM_Or_Main vẫn trả về mảng rỗng [], nguyên nhân nằm ở 1 trong 4 điểm lệch dữ liệu giữa varPdfExtractedData và stAccLast7.
 1. Chẩn đoán nhanh trong 30 giây trên Run History
 Mở lần chạy vừa test → so sánh trực tiếp 2 ô sau:
