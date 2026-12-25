@@ -1,0 +1,62 @@
+1. Rà soát quy tắc đặt tên file trong code UiPath & tài liệu thiết kế
+Dựa trên bản ánh xạ chi tiết từ mã nguồn UiPath (SharePoint_Download_BankStatement.xaml) trong tài liệu thiết kế, không có bước nào đổi tên file có sẵn hay tự sinh tên theo cấu trúc <Company>-<Currency>-<Bank>-<Account>(<BankID>):
+ * Cấu trúc đầy đủ (VD: LTJ-JPY-SMBC-stBankAccountNumber(6502).xlsb, LTJ-USD-HSBC-HK-Checking-stBankAccountNumber.xlsx): Là các file đã tồn tại sẵn trên SharePoint do phía nghiệp vụ đặt tên từ trước. Bot chỉ tìm file bằng cách kiểm tra tên file có chứa số tài khoản (stBankAccountNumber) hay không để mở ra cập nhật.
+ * Cấu trúc tên file tạo mới bằng code UiPath: Khi không tìm thấy file, bot đặt tên file mới theo duy nhất 1 công thức cố định là <Company>-<AccountNumber>-<SUBFIT>.xlsx (trong đó SUBFIT lấy từ tham số OTHER_SUBFIT_OF_NEW_BANK_FILE trong file Parameter).
+(Lưu ý: Hiện các file .xaml gốc không có trong đính kèm phiên này nên kết quả trên được rà soát từ tài liệu thiết kế đã ánh xạ 1-1; nếu bạn cần đối chiếu từng dòng trong SharePoint_Download_BankStatement.xaml, hãy đính kèm file đó để mình kiểm tra thêm.)
+2. Gom gọn 3 điều kiện nghiệp vụ của bạn thành 1 Filter array + 1 Condition
+Do cả 2 trường hợp (chỉ có file .xlsb) và (chưa có file nào) đều xử lý giống hệt nhau là tạo file .xlsx mới từ Template, bạn chỉ cần lọc duy nhất file .xlsx. Cách này bỏ luôn được Switch, Find_BS_File_XLSB và Condition bọc Bước 4 — rất nhẹ và không lo chạm giới hạn 8 action / 8 cấp lồng nhau:
+| Trường hợp trong thư mục SharePoint | Kết quả Find_BS_File_XLSX | Nhánh chạy ở Bước 3.5 | Kết quả thực tế |
+|---|---|---|---|
+| Đã có file .xlsx chứa AccountNumber | > 0 | If yes | Mở trực tiếp file .xlsx đang có, tạo thêm sheet yyyy.MM và nối dữ liệu (varIsNewBSFile = false). |
+| Chỉ có file .xlsb chứa AccountNumber | = 0 | If no | Tạo mới file <Company>-<Account>-<SUBFIT>.xlsx từ Template (varIsNewBSFile = true). Từ ngày hôm sau trở đi, Flow sẽ tự tìm thấy file .xlsx này và đi vào nhánh If yes. |
+| Không có file nào chứa AccountNumber | = 0 | If no | Tạo mới file <Company>-<Account>-<SUBFIT>.xlsx từ Template (varIsNewBSFile = true). |
+3. Guide Step-by-Step Bước 3.5 cập nhật
+Đặt ngay dưới Loop_Sum_PDF_Balance (bên trong Apply_to_each_BankID):
+Action 1: Filter array (đổi tên: Find_BS_File_XLSX)
+ * From (tab fx):
+   coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]'))
+
+ * Edit in advanced mode (gộp 1 dòng): Tự làm sạch ngoặc kép ", khoảng trắng, dấu -, ký tự xuống dòng và chỉ lấy file đuôi .xlsx:
+   @and(not(equals(trim(coalesce(outputs('stBankAccountNumber'), '')), '')), contains(toLower(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', '')), toLower(replace(replace(replace(replace(replace(coalesce(outputs('stBankAccountNumber'), ''), '"', ''), ' ', ''), '-', ''), decodeUriComponent('%0D'), ''), decodeUriComponent('%0A'), ''))), endsWith(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+Action 2: Condition (đổi tên: Cond_BS_XLSX_Exists)
+ * Ô bên trái (fx): length(body('Find_BS_File_XLSX'))
+ * Phép so sánh: is greater than
+ * Ô bên phải: 0
+Nhánh If yes — Đã có file .xlsx (Sửa trực tiếp để tạo sheet mới, KHÔNG Copy, KHÔNG Delay)
+Thêm lần lượt 3 action Set variable:
+ * varIsNewBSFile (fx):
+   false
+
+ * varFinalBSFileName (fx):
+   first(body('Find_BS_File_XLSX'))?['{FilenameWithExtension}']
+
+ * varWorkingFileId (fx): Đường dẫn tương đối truyền thẳng vào Excel Online – Run script ở Bước 4.2 (có xử lý chống dư dấu //):
+   replace(replace(concat('/', first(body('Find_BS_File_XLSX'))?['{FullPath}']), '//', '/'), '/Shared Documents', '')
+
+Nhánh If no — Không có file .xlsx (Bao gồm cả trường hợp chỉ có .xlsb hoặc chưa có file)
+Thêm lần lượt 5 action:
+ * Set variable (varIsNewBSFile) (fx):
+   true
+
+ * Set variable (varFinalBSFileName) (fx — tên file chuẩn theo tài liệu & UiPath):
+   concat(outputs('stCompany'), '-', replace(trim(outputs('stBankAccountNumber')), '"', ''), '-', variables('varSubfit'), '.xlsx')
+
+ * SharePoint – Create file (đổi tên: Create_BS_From_Template):
+   * Site Address: Chọn SharePoint Site chứa Bank Statement.
+   * Folder Path (fx): Tạo thẳng vào thư mục Công ty:
+     concat('/Shared Documents/Bank_Statement_Root/', outputs('stCompany'))
+
+   * File Name (fx): variables('varFinalBSFileName')
+   * File Content (fx): outputs('Get_Template_Content')?['body'] (đã đọc 1 lần ở Bước 0.4).
+   * Settings (...) → Retry Policy: Fixed Interval, Count: 3, Interval: PT30S.
+ * Set variable (varWorkingFileId) (fx):
+   replace(outputs('Create_BS_From_Template')?['body/Path'], '/Shared Documents', '')
+
+ * Delay: 5 Seconds (chỉ đặt trong nhánh If no để chờ SharePoint đồng bộ file mới tạo).
+Nối tiếp sang Giai đoạn 4 & Bước 5.2
+Ngay bên dưới Cond_BS_XLSX_Exists (ngoài cả 2 nhánh If yes / If no, vẫn trong Apply_to_each_BankID), đặt thẳng Bước 4.1 (Format_Rows_2D), Bước 4.2 (Run_BS_OfficeScript) và Bước 5.2 (Append_Reconcile_Result). Không cần thêm Condition trung gian và không cần Bước 5.1 (Copy đè / Delete bản tạm).
+4. Hai lưu ý nghiệp vụ quan trọng khi tạo .xlsx mới cho tài khoản đang có .xlsb
+ * Số dư đầu kỳ Y10 (Brought Forward) ở ngày đầu tiên tách file: Khi Flow gặp tài khoản đang dùng .xlsb và tạo file <Company>-<Account>-<SUBFIT>.xlsx mới từ TemplateNonHSBC.xlsx, file mới chỉ có 1 sheet mẫu yyyy.MM và không có dữ liệu tháng trước, nên Y10 sẽ bằng 0 → kết quả đối soát BalanceBS với BalancePDF ở ngày đầu tiên chắc chắn báo NO cho đến khi kế toán điền số dư đầu kỳ từ file .xlsb cũ sang ô Y10 của file .xlsx mới (từ ngày tiếp theo sẽ khớp bình thường).
+ * Tránh tạo nhầm file mới nếu stBankAccountNumber lệch số 0 đầu so với tên file .xlsx: Nếu trong thư mục có file .xlsx nhưng đặt tên chỉ dùng 7 số cuối (trong khi CSV dài hơn 7 số), hãy đổi outputs('stBankAccountNumber') trong Find_BS_File_XLSX sang outputs('stAccLast7') để nhận đúng file đang có thay vì tạo thêm file mới.
+Bạn muốn giữ nguyên công thức đặt tên chuẩn UiPath <Company>-<Account>-<SUBFIT>.xlsx cho cả trường hợp đang có .xlsb, hay muốn đặt tên file .xlsx mới giữ nguyên phần tên của file .xlsb cũ (chỉ đổi đuôi .xlsb → .xlsx) để kế toán dễ nhận diện tên ngân hàng (SMBC, MUFG...)?
