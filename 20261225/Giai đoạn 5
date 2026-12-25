@@ -1,0 +1,124 @@
+Với bản cập nhật mới nhất — chạy trực tiếp Run script from SharePoint library trên file .xlsx tại thư mục gốc (không còn thư mục đệm /00_Working_Output) và nhận đối tượng kết quả FullProcessResult (status, message, currentMonthSheet, lastMonthSheet, balanceBS) từ ProcessBankStatement_Full.ts — Giai đoạn 5 bỏ hoàn toàn Bước 5.1 (Copy đè & Delete file tạm) và tập trung vào 3 phần: ghi nhận kết quả đối soát theo từng Bank ID, dựng HTML Email tổng hợp, và bắt lỗi ở Scope_Catch.
+(Lưu ý tên Action ở Bước 4.2: Các biểu thức bên dưới giả định bạn đã đổi tên action Run script from SharePoint library thành Run_BS_OfficeScript. Nếu bạn giữ nguyên tên mặc định, thay Run_BS_OfficeScript thành Run_script_from_SharePoint_library trong Bước 5.2.)
+Phần A — Bên trong vòng lặp Apply_to_each_BankID (Ngay dưới Bước 4.2)
+Bước 5.1 — Lược bỏ hoàn toàn
+Không tạo action SharePoint – Copy file (Publish_BS_To_Source) và SharePoint – Delete file. Office Script ở Bước 4.2 đã mở, tạo sheet yyyy.MM (nếu thiếu), nối CSV, tính công thức và tự lưu trực tiếp trên file gốc ở /Bank_Statement_Root/<Company>/.
+Bước 5.2 — Đọc Output từ Run script from SharePoint library & Lưu kết quả đối soát
+Thiết kế dưới đây dùng cấu trúc phẳng (không thêm Condition lồng nhau) để giữ an toàn dưới giới hạn 8 cấp lồng nhau và xử lý trọn vẹn cả 3 trạng thái trả về từ script: SUCCESS, SKIPPED_DUPLICATE và ERROR.
+Action 1: Compose (đổi tên: Script_Result)
+Trích xuất đối tượng result trả về từ Run script from SharePoint library, đồng thời phòng lỗi khi connector gặp sự cố (423 Locked / timeout sau 3 lần retry):
+ * Inputs (tab fx):
+   coalesce(outputs('Run_BS_OfficeScript')?['body/result'], json('{"status":"ERROR","message":"Connector/Script failed","balanceBS":0}'))
+
+ * Bật cơ chế không dừng Flow khi lỗi 1 file BS (khuyên dùng theo quy tắc 10/07/2025): Bấm dấu ... trên Script_Result → Settings → mục Run after (chạy sau Run_BS_OfficeScript) → tick chọn cả 3 ô: Is successful, Has failed, Has timed out. Khi 1 tài khoản bị lỗi khóa file, Script_Result tự rơi về "status": "ERROR", ghi vào varMissingBS và cho Flow chạy tiếp các tài khoản còn lại.
+Action 2: Compose (đổi tên: Merge_Missing_BS)
+Nếu script trả về status == "ERROR", tự động gom tên file kèm lý do lỗi vào mảng varMissingBS (dùng union() để không tốn thêm quota 8 action Append to array variable và không tăng độ sâu Condition):
+ * Inputs (tab fx):
+   union(variables('varMissingBS'), if(equals(outputs('Script_Result')?['status'], 'ERROR'), createArray(concat(variables('varFinalBSFileName'), ' (Script Error: ', coalesce(outputs('Script_Result')?['message'], 'Unknown'), ')')), json('[]')))
+
+Action 3: Set variable (đổi tên: Set_varMissingBS)
+ * Name: varMissingBS
+ * Value (tab fx): outputs('Merge_Missing_BS')
+Action 4: Append to array variable (đổi tên: Append_Reconcile_Result)
+Ghi dòng kết quả đối soát cho Bank ID hiện tại. Khi script trả về SKIPPED_DUPLICATE (chạy lại lần 2 trong ngày), script vẫn trả về balanceBS để đối soát và hiển thị YES/NO bình thường:
+ * Name: varReconcileResults
+ * Value: Dán nguyên khối JSON sau (không bấm fx, dán trực tiếp vào ô Value):
+   {
+  "Date": "@{variables('varRunDateDisplay')}",
+  "FilenameBS": "@{variables('varFinalBSFileName')}",
+  "BalanceBS": @{float(coalesce(outputs('Script_Result')?['balanceBS'], 0))},
+  "BalancePDF": @{float(coalesce(variables('varBalancePDF'), 0))},
+  "IsMatch": "@{if(equals(outputs('Script_Result')?['status'], 'ERROR'), 'ERROR', if(equals(float(coalesce(outputs('Script_Result')?['balanceBS'], 0)), float(coalesce(variables('varBalancePDF'), 0))), 'YES', 'NO'))}"
+}
+
+(Mẹo nếu toàn Flow đã sát giới hạn 8 action Append to array variable: Thay Action 4 bằng cặp Compose Merge_Reconcile dùng union(variables('varReconcileResults'), createArray(...)) + Set variable varReconcileResults.)
+Phần B — Ngoài cả 2 vòng lặp (Ở cuối bên trong Scope_Try)
+Thu gọn toàn bộ vòng lặp Apply_to_each_Company lại, sau đó đặt nối tiếp Bước 5.3 và Bước 5.4 ngay bên dưới Apply_to_each_Company (vẫn nằm trong Scope_Try).
+Bước 5.3 — Dựng bảng HTML đối soát & Danh sách Missing Files
+Thêm lần lượt 5 action:
+ * Select (đổi tên: Build_HTML_Rows)
+   * From (tab fx): (bọc if chống lỗi range(0, 0) nếu ngày chạy không có tài khoản nào được xử lý)
+     if(greater(length(variables('varReconcileResults')), 0), range(0, length(variables('varReconcileResults'))), json('[]'))
+
+   * Map: Bấm biểu tượng chữ T ở góc phải để chuyển sang chế độ Text, bấm tab fx và dán nguyên 1 dòng:
+     concat('<tr><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', variables('varReconcileResults')[item()]?['Date'], '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', variables('varReconcileResults')[item()]?['FilenameBS'], '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', formatNumber(float(coalesce(variables('varReconcileResults')[item()]?['BalanceBS'], 0)), 'N0'), '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', formatNumber(float(coalesce(variables('varReconcileResults')[item()]?['BalancePDF'], 0)), 'N0'), '</td><td class="', if(equals(mod(add(item(), 1), 2), 0), 'cl-even', 'cl-odd'), '">', variables('varReconcileResults')[item()]?['IsMatch'], '</td></tr>')
+
+ * Compose (đổi tên: Html_Table_Body)
+   * Inputs (tab fx):
+     if(greater(length(body('Build_HTML_Rows')), 0), join(body('Build_HTML_Rows'), ''), '<tr><td colspan="5" class="cl-odd">No bank statement records processed today.</td></tr>')
+
+ * Compose (đổi tên: All_Missing_Files)
+   * Inputs (tab fx): Gộp và loại trùng cả 3 mảng file thiếu (CSV, PDF, Bank Statement lỗi):
+     union(variables('varMissingCSV'), variables('varMissingPDF'), variables('varMissingBS'))
+
+ * Select (đổi tên: Build_Missing_Li)
+   * From (tab fx): outputs('All_Missing_Files')
+   * Map: Chuyển sang chế độ Text (T), nhập ở tab fx:
+     concat('<li>', item(), '</li>')
+
+ * Compose (đổi tên: Html_Missing_Files)
+   * Inputs (tab fx):
+     if(greater(length(outputs('All_Missing_Files')), 0), concat('<ul>', join(body('Build_Missing_Li'), ''), '</ul>'), 'There is no missing file for today''s process')
+
+Bước 5.4 — Gửi Summary Email (Office 365 Outlook – Send an email (V2))
+ * Thêm action Office 365 Outlook – Send an email (V2) (đổi tên: Send_Summary_Email) ngay dưới Html_Missing_Files.
+ * Điền To (EMAIL_SUCCESS_TO), CC (EMAIL_SUCCESS_CC), BCC (EMAIL_SUCCESS_BCC), Subject (EMAIL_SUCCESS_SUBJECT).
+ * Ở ô Body, bấm biểu tượng </> (Code View) trên thanh công cụ rồi dán mã HTML sau (nếu dùng template HTML có sẵn từ UiPath, chỉ cần thay [FINDINGS] bằng @{outputs('Html_Table_Body')} và [errorMessage] bằng @{outputs('Html_Missing_Files')}):
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { font-family: Calibri, Arial, sans-serif; font-size: 14px; color: #222; }
+    table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+    th { background-color: #1B365D; color: #FFFFFF; padding: 8px; border: 1px solid #CBD5E1; text-align: left; }
+    td { padding: 7px 8px; border: 1px solid #CBD5E1; }
+    .cl-odd { background-color: #FFFFFF; }
+    .cl-even { background-color: #F2F6FA; }
+  </style>
+</head>
+<body>
+  <p>Hi Team,</p>
+  <p>Daily Bank Statement Update process has completed for <b>@{variables('varRunDateDisplay')}</b>.</p>
+
+  <h4>1. Reconciliation Summary</h4>
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th>Bank Statement File</th>
+        <th>Balance (BS)</th>
+        <th>Balance (PDF)</th>
+        <th>Match</th>
+      </tr>
+    </thead>
+    <tbody>
+      @{outputs('Html_Table_Body')}
+    </tbody>
+  </table>
+
+  <h4>2. Missing / Error Files</h4>
+  <div>@{outputs('Html_Missing_Files')}</div>
+
+  <p>Best regards,<br/>RPA Cloud Automation</p>
+</body>
+</html>
+
+Phần C — Ngoài Scope_Try (Cấp Root của Flow)
+Bước 5.5 — Hoàn thiện Scope_Catch (Bắt System Exception)
+Đặt Scope_Catch ngay bên dưới Scope_Try:
+ * Bấm dấu ... trên Scope_Catch → Settings → Run after (Scope_Try) → bỏ tick Is successful, chỉ tick Has failed và Has timed out.
+ * Bên trong Scope_Catch, thêm lần lượt 3 action:
+   * Action 1 — Compose (Flow_Run_Url): Tạo link trỏ thẳng tới phiên chạy bị lỗi (thay cho Screenshot của UiPath):
+     concat('https://make.powerautomate.com/environments/', workflow()?['tags']?['environmentName'], '/flows/', workflow()?['name'], '/runs/', workflow()?['run']?['name'])
+
+   * Action 2 — Office 365 Outlook – Send an email (V2) (Send_Exception_Email): Gửi đến EMAIL_EXCEPTION_TO, bấm </> (Code View) và dán:
+     <p>Daily Bank Statement Update encountered a System Exception on <b>@{variables('varRunDateDisplay')}</b>.</p>
+<p><a href="@{outputs('Flow_Run_Url')}">Click here to open Power Automate Run History</a></p>
+<pre>@{string(result('Scope_Try'))}</pre>
+
+   * Action 3 — Terminate: Status = Failed, Code = 500, Message = Daily Bank Statement Update failed. Check Exception Email..
+3 điểm cần kiểm tra ngay ở lần chạy Test đầu tiên
+ * Xác nhận đúng đường dẫn body/result của Run script from SharePoint library: Chạy Test 1 lượt rồi mở Show raw outputs của Run_BS_OfficeScript. Nếu JSON trả về là "body": { "result": { "status": "SUCCESS", "balanceBS": ... } } thì Script_Result đã khớp 100%; nếu "result" là chuỗi JSON bị bọc ngoặc kép ("result": "{\"status\":...}"), bọc thêm hàm json(...) quanh outputs('Run_BS_OfficeScript')?['body/result'].
+ * Kiểm tra cột IsMatch với các tài khoản vừa chuyển từ .xlsb sang file .xlsx mới: Ngày đầu tiên Flow tạo file .xlsx mới từ Template, ô Y10 (số dư đầu kỳ) đang là 0 nên cột IsMatch sẽ báo NO — đây là hành vi đúng cho đến khi kế toán nhập số dư đầu kỳ vào ô Y10 của file mới.
+ * Kiểm tra Run after của Scope_Finally (nếu có): Đặt Scope_Finally chạy sau Scope_Catch với đủ 4 trạng thái (Is successful, Has failed, Is skipped, Has timed out) để Flow luôn kết thúc sạch dù đi nhánh Try hay Catch.
+Khi bạn chạy thử End-to-End lần đầu xong, nếu cần mình kiểm tra giúp raw output của Run_BS_OfficeScript hoặc tinh chỉnh thêm định dạng bảng HTML trên Outlook Desktop thì cứ dán lên nhé.
