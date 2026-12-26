@@ -1,3 +1,15 @@
+Dán nguyên dòng sau vào Edit in advanced mode của action Filter array (Find_BS_File_XLSX) (đã làm sạch cả khoảng trắng ' ', dấu gạch ngang '-' và dấu chấm '.' ở cả 2 vế, đồng thời giữ nguyên kiểm tra đuôi .xlsx trên tên file gốc):
+@and(greater(length(replace(replace(replace(trim(coalesce(outputs('stBankAccountNumber'), '')), ' ', ''), '-', ''), '.', '')), 0), contains(toLower(replace(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', ''), '.', '')), toLower(replace(replace(replace(trim(coalesce(outputs('stBankAccountNumber'), '')), ' ', ''), '-', ''), '.', ''))), contains(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+ * Cách hoạt động:
+   * Vế kiểm tra số tài khoản sẽ tự bỏ toàn bộ ' ', '-', '.' trước khi so khớp contains (ví dụ tên file LTJ-JPY-SMBC-220.138-35.xlsx hoặc LTJ-220 138.35.xlsx đều khớp với 22013835).
+   * Vế kiểm tra .xlsx cuối cùng vẫn đọc trực tiếp trên {FilenameWithExtension} nguyên bản nên không bị ảnh hưởng bởi việc xóa dấu . ở vế trước.
+
+
+
+
+
+
 Trong action Filter array (Find_BS_File_XLSX), bạn bấm Edit in advanced mode và dán biểu thức dùng hoàn toàn contains (không dùng equals) dưới đây:
  * From (tab fx):
    coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]'))
