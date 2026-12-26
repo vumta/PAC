@@ -1,0 +1,22 @@
+Bạn dùng hàm if() kết hợp length(...) == 9 và startsWith(..., '0') để cắt bỏ đúng 1 số 0 đầu bằng substring(..., 1, 8). Các trường hợp còn lại (bao gồm chuỗi 8 ký tự bắt đầu bằng 0) được giữ nguyên.
+Cách 1 (Khuyên dùng — Gọn, dễ đọc, không thêm cấp lồng nhau)
+Tách Bước 3.3 thành 2 action Compose nối tiếp nhau (vẫn giữ nguyên tên stBankAccountNumber cho action thứ 2 để các bước sau như stAccLast7 và Find_BS_File_XLSX không cần sửa lại):
+ * Compose (stBankAccountNumber_Raw) — Lấy & làm sạch cột index 7 từ CSV (tab fx):
+   trim(replace(replace(coalesce(split(first(body('CSV_By_BankID'))?['RawLine'], ',')?[7], ''), '\', ''), '"', ''))
+
+   (Nếu bạn đang lấy từ biến/cột sẵn như Col7_AccountNumber, chỉ cần đặt trim(coalesce(first(body('CSV_By_BankID'))?['Col7_AccountNumber'], '')) vào đây.)
+ * Compose (stBankAccountNumber) — Áp dụng quy tắc cắt số 0 đầu khi dài 9 ký tự (tab fx):
+   if(and(equals(length(outputs('stBankAccountNumber_Raw')), 9), startsWith(outputs('stBankAccountNumber_Raw'), '0')), substring(outputs('stBankAccountNumber_Raw'), 1, 8), outputs('stBankAccountNumber_Raw'))
+
+Cách 2 (Gộp 1 action duy nhất — Dán trực tiếp vào stBankAccountNumber)
+Nếu bạn không muốn tạo thêm Compose trung gian, dán nguyên 1 dòng sau vào tab fx của stBankAccountNumber:
+if(and(equals(length(trim(replace(replace(coalesce(split(first(body('CSV_By_BankID'))?['RawLine'], ',')?[7], ''), '\', ''), '"', ''))), 9), startsWith(trim(replace(replace(coalesce(split(first(body('CSV_By_BankID'))?['RawLine'], ',')?[7], ''), '\', ''), '"', '')), '0')), substring(trim(replace(replace(coalesce(split(first(body('CSV_By_BankID'))?['RawLine'], ',')?[7], ''), '\', ''), '"', '')), 1, 8), trim(replace(replace(coalesce(split(first(body('CSV_By_BankID'))?['RawLine'], ',')?[7], ''), '\', ''), '"', '')))
+
+Kiểm tra nhanh các trường hợp đầu vào
+| Giá trị gốc từ CSV | Độ dài | Bắt đầu bằng 0 | Kết quả stBankAccountNumber |
+|---|---|---|---|
+| 022013835 | 9 | Có | 22013835 (bỏ số 0 đầu, lấy 8 ký tự sau) |
+| 001234567 | 9 | Có | 01234567 (chỉ bỏ 1 số 0 đầu, lấy 8 ký tự sau) |
+| 01234567 | 8 | Có | 01234567 (giữ nguyên) |
+| 123456789 | 9 | Không | 123456789 (giữ nguyên) |
+| 22013835 | 8 | Không | 22013835 (giữ nguyên) |
