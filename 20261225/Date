@@ -1,0 +1,107 @@
+Nguyên nhân Flow vẫn nhận 25/12/2026 dù ô RunDate trong Excel đang đặt =TODAY() là do giới hạn cơ chế đọc file của connector Excel Online trên Power Automate:
+ * Hàm =TODAY() không tự tính lại khi Power Automate đọc file (Nguyên nhân chính): =TODAY() là hàm volatile, chỉ cập nhật khi có người mở workbook hoặc Excel Engine tính toán và lưu lại file. Action Excel Online (Business) – List rows present in a table / Get a row chỉ đọc giá trị lưu sẵn (cached value) trong XML của file .xlsx. File đó lần cuối được mở/lưu vào ngày 25/12/2026 nên Flow sẽ mãi đọc ra 25/12/2026.
+ * Lệch múi giờ máy chủ (Nguyên nhân phụ): Kể cả khi ép Excel Online tính lại, =TODAY() chạy theo múi giờ Regional/Server của SharePoint (thường là UTC hoặc Pacific UTC-8), nên đầu ngày theo giờ Việt Nam/Nhật Bản vẫn dễ bị lùi 1 ngày. Trong tài liệu thiết kế Bước 0.2, RunDate được thiết kế tính trực tiếp trên Power Automate từ utcNow() cộng OTHER_UTC_TIME_OFFSET và trừ OTHER_DAY_TO_MINUS thay vì dùng =TODAY() trong Excel.
+ * Rủi ro lùi 1 ngày do UTC trong Office Script (ProcessBankStatement_Full.ts): Hàm parseIsoDate hiện tại chưa cắt phần đuôi giờ T...Z nếu truyền timestamp đầy đủ, và hàm tryParseJapaneseDate chuyển đổi Excel serial date / chuỗi ISO yyyy-MM-dd sang Date theo UTC rồi đọc .getDate() theo local time nên có thể bị lùi 1 ngày khi máy chủ chạy ở múi giờ âm.
+1. Sửa trên Power Automate Cloud (Bước 0.2 & 0.3)
+Cách 1 (Khuyên dùng): Giữ ô RunDate trên Excel nhưng hỗ trợ cả tự động lẫn chạy bù thủ công
+Thay vì gõ công thức =TODAY() trong file Parameter.xlsx, quy ước:
+ * Chạy tự động hàng ngày: Điền chữ TODAY (text thường, không có dấu =) hoặc để trống ô RunDate.
+ * Chạy bù ngày cũ: Gõ tay trực tiếp ngày cần chạy (VD: 2026-12-20).
+Cấu hình lại Bước 0.2 bằng 2 action Compose nối tiếp:
+ * Compose (Raw_Excel_RunDate) — Lấy giá trị ô RunDate đọc từ Excel (thay outputs('Excel_RunDate_Cell') bằng Dynamic Content cột RunDate của bạn):
+   trim(string(coalesce(outputs('Excel_RunDate_Cell'), '')))
+
+ * Compose (Calc_RunDate) — Nếu ô Excel rỗng hoặc là TODAY thì Power Automate tự tính theo utcNow() (đổi số 9 thành 7 nếu chạy theo giờ Việt Nam; nếu có tham số OTHER_DAY_TO_MINUS thì thay số 0 thành mul(-1, int(variables('varDayToMinus')))); nếu người dùng gõ tay ngày (hoặc Excel trả serial number dạng 46382) thì lấy đúng ngày đó:
+   if(or(equals(outputs('Raw_Excel_RunDate'), ''), equals(toUpper(outputs('Raw_Excel_RunDate')), 'TODAY')), addDays(addHours(utcNow(), 9), 0), if(isInt(outputs('Raw_Excel_RunDate')), addDays('1899-12-30', int(outputs('Raw_Excel_RunDate'))), outputs('Raw_Excel_RunDate')))
+
+ * Gán lại 6 biến ngày ở Bước 0.3 từ outputs('Calc_RunDate') (nhập ở tab fx):
+   * varRunDate: formatDateTime(outputs('Calc_RunDate'), 'yyyyMMdd')
+   * varYear: formatDateTime(outputs('Calc_RunDate'), 'yyyy')
+   * varYearMonth: formatDateTime(outputs('Calc_RunDate'), 'yyyyMM')
+   * varMonthDay: formatDateTime(outputs('Calc_RunDate'), 'MMdd')
+   * varRunDateIso: formatDateTime(outputs('Calc_RunDate'), 'yyyy-MM-dd')
+   * varRunDateDisplay: formatDateTime(outputs('Calc_RunDate'), 'M/d/yyyy')
+Cách 2 (Đúng nguyên bản Thiết kế Bước 0.2): Bỏ đọc RunDate từ Excel
+Nếu không cần nhập ngày chạy bù trong Excel, xóa bỏ việc đọc ô =TODAY() và tính trực tiếp trong Compose (Calc_RunDate):
+ * Theo múi giờ Nhật (UTC+9): addDays(addHours(utcNow(), 9), 0)
+ * Theo múi giờ Việt Nam (UTC+7): addDays(addHours(utcNow(), 7), 0)
+ * Nếu có dùng OTHER_DAY_TO_MINUS từ Config:
+   addDays(convertFromUtc(utcNow(), 'Tokyo Standard Time'), mul(-1, int(coalesce(outputs('Day_To_Minus'), 0))))
+
+(Không nên dùng cách gọi Office Script phụ calculate(full) lên Parameter.xlsx chỉ để giữ công thức =TODAY(), vì vừa tốn thêm 1 lượt mở file dễ gây lỗi 423 File Locked, vừa vẫn bị sai ngày theo múi giờ UTC của server Excel Online.)
+2. Update vá lỗi múi giờ ngày trong ProcessBankStatement_Full.ts
+Mở script ProcessBankStatement_Full trên Excel Online → thay thế 2 hàm parseIsoDate và tryParseJapaneseDate ở cuối file bằng đoạn code dưới đây để đảm bảo không bao giờ bị lỗi NaN khi nhận ISO timestamp (2026-12-26T00:00:00Z) và không bị lùi -1 ngày khi đọc Excel serial date hoặc chuỗi yyyy-MM-dd:
+function parseIsoDate(iso: string): Date {
+  // Cắt bỏ phần giờ (VD: "2026-12-26T07:24:00Z" -> "2026-12-26") để tránh NaN và lệch UTC
+  const dateOnly = iso.trim().split(/[T\s]/)[0];
+  const parts = dateOnly.split(/[-/]/).map(Number);
+  return new Date(parts[0], parts[1] - 1, parts[2]);
+}
+
+function tryParseJapaneseDate(val: unknown, refDate: Date): Date | null {
+  // 1. Excel serial date number (dùng getUTC* để tránh lệch -1 ngày theo múi giờ server)
+  if (typeof val === "number" && val > 20000) {
+    const utc = new Date(Math.round((val - 25569) * 86400 * 1000));
+    return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+  }
+
+  const s = toHalfWidthDigits(String(val ?? "")).trim();
+  if (!s) return null;
+
+  // 2. Niên hiệu Nhật: 令和8年12月2日 / 平成 / 昭和
+  const eraMatch = s.match(/(令和|平成|昭和)\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (eraMatch) {
+    const era = eraMatch[1];
+    const eraYear = eraMatch[2] === "元" ? 1 : Number(eraMatch[2]);
+    const baseYear = era === "令和" ? 2018 : era === "平成" ? 1988 : 1925;
+    return new Date(baseYear + eraYear, Number(eraMatch[3]) - 1, Number(eraMatch[4]));
+  }
+
+  // 3. Ngày Nhật đầy đủ năm: 2026年12月2日 (có thể có khoảng trắng)
+  const jpFullMatch = s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (jpFullMatch) {
+    return new Date(Number(jpFullMatch[1]), Number(jpFullMatch[2]) - 1, Number(jpFullMatch[3]));
+  }
+
+  // 4. Ngày Nhật không có năm & có khoảng trắng: "12月 2日", "12月2日"
+  const jpNoYearMatch = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (jpNoYearMatch) {
+    const m = Number(jpNoYearMatch[1]);
+    const d = Number(jpNoYearMatch[2]);
+    return new Date(resolveYearForMonth(m, refDate), m - 1, d);
+  }
+
+  // 5. Dạng ngắn có dấu cách: "12 2" hoặc "12 02"
+  const spacedMd = s.match(/^(\d{1,2})\s+(\d{1,2})$/);
+  if (spacedMd) {
+    const m = Number(spacedMd[1]);
+    const d = Number(spacedMd[2]);
+    return new Date(resolveYearForMonth(m, refDate), m - 1, d);
+  }
+
+  // 6. Dạng ngắn 3–4 chữ số liên tiếp: "1130", "1202", "905"
+  if (/^\d{3,4}$/.test(s)) {
+    const padded = s.padStart(4, "0");
+    const m = Number(padded.slice(0, 2));
+    const d = Number(padded.slice(2, 4));
+    return new Date(resolveYearForMonth(m, refDate), m - 1, d);
+  }
+
+  // 7. Dạng ISO yyyy-MM-dd hoặc yyyy/MM/dd (tạo trực tiếp theo local date, tránh bị new Date("yyyy-MM-dd") ép UTC)
+  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    return new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  }
+
+  // 8. Dạng US Date (M/d/yyyy) hoặc các định dạng chuẩn khác
+  const usMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (usMatch) {
+    return new Date(Number(usMatch[3]), Number(usMatch[1]) - 1, Number(usMatch[2]));
+  }
+
+  const parsed = new Date(s);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
+Kiểm tra nhanh sau khi sửa
+Chạy lại Test ngay bây giờ và kiểm tra Outputs của Calc_RunDate và varRunDateIso: giá trị sẽ ra chuẩn 2026-12-26 (hoặc đúng ngày đã trừ OTHER_DAY_TO_MINUS nếu Config của bạn có cài đặt chạy lùi 1 ngày). Nếu cần mình cập nhật luôn file ProcessBankStatement_Full.ts mới lên Google Drive của bạn thì báo nhé.
