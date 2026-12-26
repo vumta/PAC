@@ -1,3 +1,23 @@
+Trong action Filter array (Find_BS_File_XLSX), bạn bấm Edit in advanced mode và dán biểu thức dùng hoàn toàn contains (không dùng equals) dưới đây:
+ * From (tab fx):
+   coalesce(outputs('Get_All_BS_Files')?['body/value'], json('[]'))
+
+ * Filter Query — Edit in advanced mode (bản gọn, đã bỏ equals):
+   @and(greater(length(trim(coalesce(outputs('stBankAccountNumber'), ''))), 0), contains(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), toLower(trim(coalesce(outputs('stBankAccountNumber'), '')))), contains(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+ * Nếu tên file trên SharePoint có thể chứa khoảng trắng hoặc dấu - xen giữa số tài khoản, dùng bản làm sạch thêm dấu cách và - ở cả 2 vế:
+   @and(greater(length(trim(coalesce(outputs('stBankAccountNumber'), ''))), 0), contains(toLower(replace(replace(coalesce(item()?['{FilenameWithExtension}'], ''), ' ', ''), '-', '')), toLower(replace(replace(trim(coalesce(outputs('stBankAccountNumber'), '')), ' ', ''), '-', ''))), contains(toLower(coalesce(item()?['{FilenameWithExtension}'], '')), '.xlsx'))
+
+Lưu ý nhỏ khi nhập
+ * Nếu dùng chế độ Basic mode (giao diện chọn thả xuống) thì Filter array chỉ cho nhập 1 điều kiện (contains số tài khoản) nên sẽ lọt cả file .xlsb vào kết quả. Chuyển sang Edit in advanced mode và dán dòng trên sẽ vừa tìm theo contains số tài khoản (khớp LTJ-USD-HSBC-HK-Checking-22013835.xlsx, LTJ-22013835-SUBFIT.xlsx...) vừa lọc đúng đuôi .xlsx.
+ * Trường hợp bạn lọc trực tiếp ở ô Filter Query của action SharePoint – Get files (OData) thay vì Filter array, OData SharePoint không hỗ trợ contains mà phải viết hàm substringof:
+   substringof('@{outputs('stBankAccountNumber')}', FileLeafRef) and substringof('.xlsx', FileLeafRef)
+
+
+
+
+
+
 Bạn dùng hàm if() kết hợp length(...) == 9 và startsWith(..., '0') để cắt bỏ đúng 1 số 0 đầu bằng substring(..., 1, 8). Các trường hợp còn lại (bao gồm chuỗi 8 ký tự bắt đầu bằng 0) được giữ nguyên.
 Cách 1 (Khuyên dùng — Gọn, dễ đọc, không thêm cấp lồng nhau)
 Tách Bước 3.3 thành 2 action Compose nối tiếp nhau (vẫn giữ nguyên tên stBankAccountNumber cho action thứ 2 để các bước sau như stAccLast7 và Find_BS_File_XLSX không cần sửa lại):
